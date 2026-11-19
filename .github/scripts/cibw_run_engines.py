@@ -7,6 +7,7 @@ cibuildwheel's test-command runs this from the directory the test sources were c
 Expected in cibw_stage/ next to this file (the workflow stages them, nothing here is committed):
 
     cibw_stage/tests/        the core test suite
+    tests/                   the tests of the package under test (its own tests/ folder, when its test-sources list it)
     cibw_stage/core-wheel/   the pure-Python py_ballisticcalc wheel
 
 cibw_stage is deliberately not a package: pytest would then name the tests cibw_stage.tests and `from tests...` in
@@ -16,15 +17,15 @@ The core wheel is unpacked and put on the import path instead of being installed
 platform (Android installs binary wheels only, iOS and Pyodide have no pip to call). The exts wheel under test is
 already installed by cibuildwheel; its runtime dependencies come from test-requires.
 
-The arguments on the command line pick which engines run: a group (``cython``, ``python``, ``scipy``: the part of the
-engine name before the ``+``) or one engine (``python+rk4``); none given means all of them. cibuildwheel tests only ``cython``: the other engines do not depend on the
-wheel under test, they are run once per Python version elsewhere (cibuildwheel-tests.yml).
+The arguments on the command line pick which engines run: a group (``cython``, ``ctypes``, ``python``, ``scipy``: the part of the
+engine name before the ``+``) or one engine (``python+rk4``); none given means all of them. cibuildwheel tests only the native group of the package (``cython`` for exts, ``ctypes`` for ctypes): the other engines do not depend on the
+wheel under test, they are run once per Python version elsewhere (tests-pure.yml).
 
 The engines are not listed here and are not probed: they are what the engine loader's entry points name in this
-environment (the core wheel's and the exts wheel's), and every one of them is run, so one that cannot load fails
+environment (the core wheel's and the wheel under test's), and every one of them is run, so one that cannot load fails
 loudly. The only thing left out is a group whose dependency the environment does not have, decided by the
 test-requires in pyproject.toml (scipy has no wheels on some platforms and Python versions): it is reported as skipped.
-And the exts wheel is the thing under test: if it registered no ``cython+`` engine at all, that is a failure, not a
+And the wheel is the thing under test: if the native group asked for registered no engine at all, that is a failure, not a
 smaller run.
 
 Each engine is one pytest session (``--engine`` takes one name). A session is a subprocess where there are
@@ -42,6 +43,10 @@ import zipfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
+
+# The package's own tests: the tests/ folder of its project, which a package gets into the test environment by listing it in
+# its test-sources. They run in the session of every engine, after the core suite, and are told the same --engine.
+PACKAGE_TESTS = HERE / "tests"
 
 # No subprocesses (and so no pytest-xdist): Pyodide and iOS have none, and on Android sys.executable is "" (Python is
 # embedded in the app), so subprocess fails with PermissionError. The sessions run in this process there.
@@ -94,6 +99,10 @@ def can_fork_workers() -> bool:
     """pytest-xdist needs subprocesses: not available where there are none."""
     if sys.platform in NO_SUBPROCESS:
         return False
+    # GraalPy on Windows: the first engine's session died in seconds without a word and the second hung for the hour
+    # (the CI run of the ctypes wheels); the same suite runs on GraalPy on Linux, so the workers are what is suspected
+    if sys.implementation.name == "graalpy" and sys.platform == "win32":
+        return False
     return importlib.util.find_spec("xdist") is not None
 
 
@@ -102,8 +111,9 @@ def run_engine(engine: str, tests: Path, parallel: bool) -> int:
     # per interpreter (28 times per job), and the slow tests run once, in the regular per-engine jobs (pytest-reusable,
     # coverage). CIBW_RUN_SLOW=1 puts them back.
     marker = "not stress" if os.environ.get("CIBW_RUN_SLOW") == "1" else "not stress and not slow"
+    own = [str(PACKAGE_TESTS)] if PACKAGE_TESTS.is_dir() else []
     # --durations names the slowest tests in the log, so a test that gets slow shows up
-    args = [str(tests), "-q", "-p", "no:cacheprovider", "-m", marker, "--durations=15", f"--engine={engine}"]
+    args = [str(tests), *own, "-q", "-p", "no:cacheprovider", "-m", marker, "--durations=15", f"--engine={engine}"]
     if parallel:
         args += ["-n", "auto"]
     if sys.platform in NO_SUBPROCESS:  # run the session in this process
@@ -132,8 +142,17 @@ def main() -> int:
     print(f"engines ({len(engines)}): {' '.join(engines) or '-'}")
     for engine in left_out:
         print(f"::notice::SKIP {engine}: its dependency is not installed in this environment")
-    if (not groups or "cython" in groups) and not any(e.startswith("cython+") for e in engines):
-        print("::error::no cython+ engine is registered: the exts wheel under test is not the one in use", flush=True)
+    # the wheel under test is what a native group (cython: py_ballisticcalc.exts, ctypes: py_ballisticcalc.ctypes) comes from: if
+    # the group that was asked for registered no engine at all, that is a failure, not a skip
+    for native in ("cython", "ctypes"):
+        if native in groups and not any(e.startswith(f"{native}+") for e in engines):
+            print(f"::error::no {native}+ engine is registered: the wheel under test is not the one in use", flush=True)
+            return 1
+    if not groups and not any(e.startswith(("cython+", "ctypes+")) for e in engines):
+        print(
+            "::error::no cython+ or ctypes+ engine is registered: the wheel under test is not the one in use",
+            flush=True,
+        )
         return 1
     if not engines:
         print("::error::no engine to run", flush=True)
