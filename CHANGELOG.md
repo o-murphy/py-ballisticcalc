@@ -40,6 +40,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   than the old bar); they are now computed from their definitions, each with its derivation in `unit.py`. Relative change of each factor:
   MPH 9.2e-10, KT 1.3e-9, Gram and Kilogram 3.0e-9, Newton 3.0e-9, NauticalMile 3.7e-10, Bar and hPa 3.9e-10, PSI 1.6e-7, Joule 5e-16.
   Results with inputs in these units (wind in mph/kt, weights in g/kg/N, pressure in hPa/bar/psi) change at that relative level.
+- **The physical constants are exact: gravity and the density factor (mirrored by bclibc).** `cGravityImperial` was the rounded 32.17405 ft/s2;
+  it is now `9.80665 / 0.3048 = 32.17404855643044` (the standard gravity 9.80665 m/s2 and the foot 0.3048 m are both exact), a relative change
+  of -4.5e-8. `cDensityImperialToMetric` was 16.0185; it is now `0.45359237 / 0.3048**3 = 16.018463373960138` (-2.3e-6; it is only a
+  published conversion constant, no engine computation uses it). The remaining m/s to ft/s literal 3.2808399 in the tests is `1 / 0.3048` too.
+  `BaseEngineConfig.cGravityConstant` defaults to `-cGravityImperial`, the value the cythonized core receives, and bclibc computes the same
+  double (`BCLIBC_cGravityImperial = 9.80665 / 0.3048`, its `mToFeet = 1.0 / 0.3048`), so the pure-Python and cythonized engines use
+  identical bits. Results (drop, time of flight, maximum range, zero angles) move by about 4.5e-8 relative with gravity (at most 3e-6 on a
+  flat optimum such as the angle of maximum range); the pinned values of the test suite were re-recorded, tolerances unchanged. The empirical
+  atmosphere constants (ICAO 1.2250 kg/m3, 288.15 K, the lapse rates, the speed-of-sound constants, 0.076474 lb/ft3) are unchanged.
 - **Cant is the exact model (C37): lofted zeros with a cant now hit.** `Shot` pitches the barrel by `r = zero_elevation +
   relative_angle` in the sight plane, which is rotated about the line of sight by the cant. In the frame of the line of sight
   (x forward, y up, z right) the barrel points along `(cos r, sin r cos(cant), sin r sin(cant))`; composed with the look angle `L`,

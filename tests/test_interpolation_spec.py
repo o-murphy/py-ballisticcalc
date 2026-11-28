@@ -33,8 +33,8 @@ from py_ballisticcalc.unit import Angular, Distance, Velocity, Weight
 pytestmark = pytest.mark.engine
 
 # Python Euler reference values (per-step Hermite, from the raw step stream) for the vertical shot below.
-EULER_VERTICAL_APEX_TIME = 23.790195  # s
-EULER_VERTICAL_APEX_HEIGHT = 12861.55642  # ft
+EULER_VERTICAL_APEX_TIME = 23.790156  # s
+EULER_VERTICAL_APEX_HEIGHT = 12861.55667  # ft
 EULER_FINE_STEP_LIMIT_TIME = 23.848012  # s, Euler with calc_step/64: the documented Euler inaccuracy is below 0.07 s
 
 # Tolerances (stated, not tuned): an event row from the same Hermite step must agree to float noise.
@@ -311,7 +311,7 @@ def test_dense_get_at_matches_manual_hermite_step(loaded_engine_instance):
 
 
 def test_euler_vertical_apex_is_the_hermite_value(loaded_engine_instance):
-    """Euler's apex on the vertical shot is the per-step Hermite value (23.790195 s, 12861.556 ft).
+    """Euler's apex on the vertical shot is the per-step Hermite value (23.790156 s, 12861.557 ft).
 
     Euler's own step (p1 = p0 + v1*dt) is inconsistent with a (position, velocity) Hermite, so the apex
     time is early by up to ~0.06 s against the fine-step limit (23.848 s).  That is the documented

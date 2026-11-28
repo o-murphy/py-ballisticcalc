@@ -26,7 +26,7 @@
 | `cStandardPressureMetric`  | Standard pressure (metric)              | 1013.25  | hPa              |
 | `cSpeedOfSoundMetric`      | Speed of sound in metric                | 331.3    | m/s              |
 | `cStandardDensityMetric`   | Standard air density (metric)           | 1.2250   | kg/m³            |
-| `cDensityImperialToMetric` | Density conversion (imperial to metric) | 16.0185  | lb/ft³ to kg/m³  |
+| `cDensityImperialToMetric` | Density conversion (imperial to metric) | 16.018463373960138  | lb/ft³ to kg/m³  |
 
 ### ICAO standard atmosphere
 

@@ -102,7 +102,7 @@ class BaseEngineConfig:
                          a finite NEGATIVE number (gravity pulls down). Zero, positive, NaN and infinite values
                          raise ValueError, when the config is created and whenever the field is assigned later.
                          Standard Earth gravity for ballistic calculations.
-                         Defaults to -32.17405 ft/s².
+                         Defaults to -9.80665 / 0.3048 = -32.17404855643044 ft/s².
         cStepMultiplier: Multiplier for engine's default integration step size.
                         Values < 1.0 increase precision but slow calculation.
                         Values > 1.0 decrease precision but speed calculation.
