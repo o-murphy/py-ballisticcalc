@@ -27,22 +27,22 @@ pytestmark = [pytest.mark.engine, pytest.mark.slow]
 # look angle (deg) -> metres).  The bound must not move a result that was found without it.
 RECORDED_M = {
     "py_ballisticcalc.engines.rk4.RK4IntegrationEngine": {
-        -10.0: 5091.248661287573,
-        -20.0: 5658.522325460906,
-        -30.0: 6418.493168293906,
-        -45.0: 8184.854406899898,
+        -10.0: 5091.248737044023,
+        -20.0: 5658.522404899157,
+        -30.0: 6418.493253619221,
+        -45.0: 8184.854504860156,
     },
     "py_ballisticcalc.engines.euler.EulerIntegrationEngine": {
-        -10.0: 5090.866932147108,
-        -20.0: 5658.112629383732,
-        -30.0: 6418.042959428946,
-        -45.0: 8184.304682046,
+        -10.0: 5090.867007905357,
+        -20.0: 5658.112708829898,
+        -30.0: 6418.043043965367,
+        -45.0: 8184.304780021324,
     },
     "py_ballisticcalc.engines.velocity_verlet.VelocityVerletIntegrationEngine": {
-        -10.0: 5091.489756864748,
-        -20.0: 5658.776147044723,
-        -30.0: 6418.763559227136,
-        -45.0: 8185.170106144931,
+        -10.0: 5091.489832623327,
+        -20.0: 5658.7762264850835,
+        -30.0: 6418.763643753828,
+        -45.0: 8185.170204107266,
     },
     "py_ballisticcalc.engines.scipy_engine.SciPyIntegrationEngine": {
         -10.0: 5091.532287271274,

@@ -22,7 +22,7 @@ from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.unit import Distance, Velocity
 
-BAD_VALUES = [0.0, 32.17405, 1e-9, math.nan, math.inf, -math.inf]
+BAD_VALUES = [0.0, 9.80665 / 0.3048, 1e-9, math.nan, math.inf, -math.inf]
 MOON_FPS2 = -1.62 / 0.3048  # Moon surface gravity in ft/s^2 (negative: pointing down)
 MATCH = r"cGravityConstant must be a finite negative number"
 ENGINES = ["rk4_engine", "euler_engine", "scipy_engine", "cythonized_rk4_engine", "cythonized_euler_engine"]

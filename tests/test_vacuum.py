@@ -14,6 +14,7 @@ import math
 import pytest
 
 from py_ballisticcalc import Atmo, BaseEngineConfigDict, Calculator, Vacuum
+from py_ballisticcalc.constants import cGravityImperial
 from py_ballisticcalc.drag_model import DragModel
 from py_ballisticcalc.drag_tables import TableG7
 from py_ballisticcalc.munition import Ammo, Weapon
@@ -22,7 +23,7 @@ from py_ballisticcalc.unit import *
 
 pytestmark = pytest.mark.engine
 
-G = 32.17405  # ft/s^2, cGravityImperial
+G = cGravityImperial  # ft/s^2
 V0 = 1000.0  # fps
 ANGLE_DEG = 30.0
 VX = V0 * math.cos(math.radians(ANGLE_DEG))

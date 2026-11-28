@@ -20,8 +20,8 @@ References:
 # Third-party imports
 from typing import Final
 
-cGravityImperial: Final[float] = 32.17405  # feet per second squared
-"""Standard gravity (g) in ft/s²"""
+cGravityImperial: Final[float] = 9.80665 / 0.3048  # feet per second squared (32.17404855643044)
+"""Standard gravity (g) in ft/s²: g0 = 9.80665 m/s² and 1 ft = 0.3048 m are both exact, so this is one correctly rounded division"""
 
 cEarthAngularVelocityRadS: Final[float] = 7.2921159e-5  # Earth's rotational speed Ω in rad/s
 """Earth's rotational speed (Ω) in radians per second (rad/s)"""
@@ -95,8 +95,8 @@ cDegreesCtoK: Final[float] = 273.15  # K = °C + 273.15
 cDegreesFtoR: Final[float] = 459.67  # °R = °F + 459.67
 """Fahrenheit to Rankine conversion constant (°R)"""
 
-cDensityImperialToMetric: Final[float] = 16.0185  # lb/ft^3 to kg/m^3
-"""Density conversion factor from imperial to metric units (kg/m³ per lb/ft³)"""
+cDensityImperialToMetric: Final[float] = 0.45359237 / 0.3048**3  # lb/ft^3 to kg/m^3 (16.018463373960138)
+"""Density conversion factor from imperial to metric units (kg/m³ per lb/ft³): 1 lb = 0.45359237 kg and 1 ft = 0.3048 m are exact"""
 
 # =============================================================================
 # Runtime Limits and Validation Constants

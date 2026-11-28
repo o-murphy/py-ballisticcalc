@@ -289,10 +289,10 @@ def test_crossing_inside_the_first_step(loaded_engine_instance, request):
     shot = _shot(angle_deg=0.001)
     inst = engine({})
     raw, _ = inst.integrate_raw_at(shot, "velocity.y", 0.0)
-    v_y0 = 800 * 3.2808399 * math.sin(math.radians(0.001))
+    v_y0 = 800 / 0.3048 * math.sin(math.radians(0.001))
     assert raw.velocity.y == pytest.approx(0.0, abs=1e-9)
     # vacuum estimate v_y0 / g: drag changes it by a fraction of a percent; Euler is a few percent off in a single step
-    assert raw.time == pytest.approx(v_y0 / 32.17405, rel=0.1)
+    assert raw.time == pytest.approx(v_y0 / (9.80665 / 0.3048), rel=0.1)
     assert raw.position.x > 0.0
 
 
@@ -305,7 +305,7 @@ def test_target_equal_to_the_launch_value_returns_the_launch_state(loaded_engine
     assert raw.time == pytest.approx(0.0, abs=1e-12)
     assert raw.position.x == pytest.approx(0.0, abs=1e-12)
     assert raw.position.y == pytest.approx(-(Distance.Meter(0.05) >> Distance.Foot), abs=1e-9)
-    assert raw.velocity.x == pytest.approx(800 * 3.2808399 * math.cos(math.radians(3.0)), rel=1e-6)
+    assert raw.velocity.x == pytest.approx(800 / 0.3048 * math.cos(math.radians(3.0)), rel=1e-6)
 
 
 # --------------------------------------------------------------------------------------------------------
