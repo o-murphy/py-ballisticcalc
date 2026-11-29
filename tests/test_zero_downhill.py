@@ -46,7 +46,10 @@ def _skip_slow(engine, look_angle: float, distance_m: float, sight_height_m: flo
     """Every Ridder zero follows a max-range search of ~40 trajectories of several km: tens of seconds on the
     pure-Python engines.  They run a slice (reported repros); the fast engines run the whole grid."""
     if _is_pure_python(engine):
-        if (look_angle, distance_m, sight_height_m, velocity) not in {(-20.0, 2.0, 0.1, 800.0), (-10.0, 5.0, 0.1, 800.0)}:
+        if (look_angle, distance_m, sight_height_m, velocity) not in {
+            (-20.0, 2.0, 0.1, 800.0),
+            (-10.0, 5.0, 0.1, 800.0),
+        }:
             pytest.skip("slow on pure-Python engines; covered by the fast engines")
 
 
@@ -203,6 +206,7 @@ def test_first_zero_down_standalone():
     assert cross is not None
     assert cross.slant_height >> Distance.Meter == pytest.approx(0.0, abs=1e-2)
 
+
 # ---------------------------------------------------------------------------------------------------------------
 # Regression guard: results that did not depend on the defect.  Recorded before the fix, per engine class module.
 # (kind, look_angle_deg, distance_m) -> value;  kinds: "max_range_m", "max_angle_deg", "ridder_deg", "newton_deg"
@@ -232,18 +236,25 @@ def test_unchanged_results(loaded_engine_instance):
         if kind in ("max_range_m", "max_angle_deg"):
             if look_angle not in max_ranges:
                 max_ranges[look_angle] = calc.find_max_range(_make_shot(0.1, 800.0, look_angle))
-            got = max_ranges[look_angle][0] >> Distance.Meter if kind == "max_range_m" else max_ranges[look_angle][1] >> Angular.Degree
+            got = (
+                max_ranges[look_angle][0] >> Distance.Meter
+                if kind == "max_range_m"
+                else max_ranges[look_angle][1] >> Angular.Degree
+            )
         else:
             got = _guard_value(calc, kind, look_angle, distance)
         # SciPy's bounded Brent search minimises a noisy objective (about 1e-3 ft near the optimum): the last-bit differences of
         # another CPU or libm move its maximum-range result by ~1e-8 relative (observed 4e-8 in CI), so those entries are
         # compared to 1e-6; everything else stays at 1e-9.
-        # The optimum is flat: the range still agrees to 1e-6 while the angle that gives it moves with the CPU (CI saw 36.3534
-        # and 36.3612 deg for the level shot, 7.8e-3 deg apart; two stable values per runner CPU type, class C36). So the
-        # max-range angle of a SciPy engine is compared with an absolute 0.05 deg instead of a relative tolerance.
-        scipy_search = kind in ("max_range_m", "max_angle_deg") and "scipy" in loaded_engine_instance.__module__
-        if scipy_search and kind == "max_angle_deg":
+        # The optimum is flat: the range still agrees to 1e-6 while the angle that gives it moves with the CPU/build (class
+        # C36; CI saw 36.3534 and 36.3612 deg for the level shot with SciPy, 7.8e-3 deg apart). The same holds for the
+        # Cython engines: the Tsitouras level-10 deg max-range angle is 41.217274 deg on CI (bit-identical across heads, so
+        # CPU-independent there) but 41.217244 deg on the developer machine, 3e-5 deg apart, with max_range_m equal to
+        # 1e-9. So the max-range ANGLE of every engine is compared with an absolute 0.05 deg (do not re-pin it to one
+        # machine's value); max_range_m carries the physics and keeps the tight tolerance.
+        if kind == "max_angle_deg":
             assert got == pytest.approx(value, abs=0.05), (kind, look_angle, distance)
             continue
+        scipy_search = kind == "max_range_m" and "scipy" in loaded_engine_instance.__module__
         rel = 1e-6 if scipy_search else 1e-9
         assert got == pytest.approx(value, rel=rel, abs=1e-9), (kind, look_angle, distance)
