@@ -93,7 +93,14 @@ def _outcome(engine_name, shot, config, bracket):
 @pytest.mark.parametrize("python_name,cython_name", _PARITY_ENGINES)
 @pytest.mark.parametrize(
     "case",
-    ["F_mr_br(0, 10)_look30.0", pytest.param("F_start_below_minalt", marks=pytest.mark.slow)],
+    [
+        # slow: the pure-Python find_zero_angle (the "lofted zero" search of a 300 m target that is out of range) takes ~7 s
+        # on this machine and ~35-45 s on CI runners; measured here 9.8 s (rk4) / 12.2 s (euler) for look30 and
+        # 26.8 s / 23.9 s for minalt, per case. Only they were `slow` before the look30 ones, which were left in the
+        # `not slow` wheel-test session of every engine (~76 of ~81 s).
+        pytest.param("F_mr_br(0, 10)_look30.0", marks=pytest.mark.slow),
+        pytest.param("F_start_below_minalt", marks=pytest.mark.slow),
+    ],
 )
 def test_python_and_cython_agree_on_no_crossing(python_name, cython_name, case):
     """The differential-run cases: the Python engine reports the same max range and zero-search error as Cython."""
@@ -107,3 +114,14 @@ def test_python_and_cython_agree_on_no_crossing(python_name, cython_name, case):
     assert py_zero == cy_zero
     if case == "F_start_below_minalt":
         assert py_zero == 0.0
+
+
+@pytest.mark.parametrize("python_name,cython_name", _PARITY_ENGINES)
+def test_python_and_cython_agree_on_no_crossing_max_range_only(python_name, cython_name):
+    """Fast (~0.4 s) representative of the differential-run case above, kept in the `not slow` sessions: the same max range
+    (0 ft, no crossing in a bracket below the look angle) from the Python and the Cython engine, without the Python zero
+    search that makes the full case slow."""
+    shot = _make_shot(30.0)
+    py_range = _max_range_ft(Calculator(engine=_load(python_name)), shot, (0.0, 1.0))
+    cy_range = _max_range_ft(Calculator(engine=_load(cython_name)), shot, (0.0, 1.0))
+    assert py_range == cy_range == 0.0
