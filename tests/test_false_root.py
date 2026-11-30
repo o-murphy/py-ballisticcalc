@@ -32,6 +32,7 @@ ANGLE_TOLERANCE_RAD = 1e-9
 SCIPY_ANGLE_TOLERANCE_RAD = 1e-6
 # Height above the line of sight at the target (m) for a zero that is a real root (as in the other zero tests).
 HEIGHT_TOLERANCE_M = 2e-3
+SCIPY_D50_HEIGHT_TOLERANCE_M = 0.25  # the near-vertical d50 lofted zero: see test_real_lofted_zeros_are_unchanged
 
 
 def _kind(engine) -> str:
@@ -183,7 +184,12 @@ def test_real_lofted_zeros_are_unchanged(loaded_engine_instance, kind, name):
         # This zero sits next to a jump of the error function: SciPy's adaptive trajectory there differs by metres between
         # two integrations of the same shot, so a fired shot is no check of the elevation.
         return
-    # SciPy's adaptive integrator is good to a few millimetres over a minute of flight.
-    tolerance_m = 5e-2 if kind == "scipy" else HEIGHT_TOLERANCE_M
+    # SciPy's adaptive integrator is good to a few millimetres over a minute of flight, but a lofted zero is nearly vertical:
+    # the miss changes by ~5.5e6 m per radian of elevation (d50: 5.4 m per 1e-6 rad), and the integration noise (rtol 1e-8,
+    # steps that differ between CPUs) moves the root of the zero search by ~1e-8 rad.  Measured d50 residual of the fired miss
+    # over +-3e-8 rad: up to 0.09 m (RK45), 0.05 m (DOP853); CI saw 0.093 m.  d50 is the steepest case, so it gets 0.25 m.
+    tolerance_m = HEIGHT_TOLERANCE_M
+    if kind == "scipy":
+        tolerance_m = SCIPY_D50_HEIGHT_TOLERANCE_M if name == "d50" else 5e-2
     miss_m = _height_miss_m(fire_calc, shot, angle, distance_m * math.cos(shot.look_angle >> Angular.Radian))
     assert miss_m == pytest.approx(0.0, abs=tolerance_m)
