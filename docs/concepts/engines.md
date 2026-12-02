@@ -200,6 +200,10 @@ These packages are maintained and tested in their own repositories, against this
 ## Custom Engines
 
 **To define a custom engine:** Create a separate module with a class that implements the [`EngineProtocol`][py_ballisticcalc.generics.engine.EngineProtocol].
+The protocol has eight methods: `integrate`, `zero_angle`, `zero_point`, `find_zero_angle`, `find_zero_point`, `find_apex`,
+`find_max_range` and `integrate_raw_at`; `isinstance(engine, EngineProtocol)` is true only if all of them exist.
+Subclassing [`BaseIntegrationEngine`][py_ballisticcalc.engines.base_engine.BaseIntegrationEngine] provides them all.
+If you inherit `EngineProtocol` itself, override every method: its bodies are stubs that return `None`.
 The engine's constructor should implement [`EngineFactoryProtocol`][py_ballisticcalc.generics.engine.EngineFactoryProtocol]
 You can then load it like:
 ```python

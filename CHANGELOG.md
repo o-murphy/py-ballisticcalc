@@ -13,10 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors of the cythonized engines: it integrates up to the first step whose end values bracket the key, returns the raw point and its
   `TrajectoryData` (the crossing is located on the cubic Hermite of that step), and raises `InterceptionError` with the last
   `(BaseTrajData, TrajectoryData)` when the flight ends first. The SciPy engines find the crossing as a terminal `solve_ivp` event on
-  the solver's dense output. `tests/test_engine_api_conformance.py` checks that every engine has the protocol methods and these
-  extras (`find_apex`, `find_max_range`, `integrate_raw_at`) with compatible signatures; they are not in `EngineProtocol` yet.
+  the solver's dense output. `tests/test_engine_api_conformance.py` checks that every engine has all eight protocol methods with
+  compatible signatures, and pins the `find_apex` and `find_max_range` error contract common to the engines.
+- `EngineProtocol` gains `find_apex(shot_info)`, `find_max_range(shot_info, angle_bracket_deg=(0, 90))` and
+  `integrate_raw_at(shot_info, key_attribute, target_value)` (see the **Breaking** note under Changed).
 
 ### Changed
+- **Breaking:** `EngineProtocol` now has eight methods (the five of before plus `find_apex`, `find_max_range`, `integrate_raw_at`).
+  A third-party engine that implements only the five no longer satisfies `isinstance(engine, EngineProtocol)`: add the three
+  (or subclass `BaseIntegrationEngine`). The in-tree engines are unaffected (they have all eight), and so are the engine loader and
+  `Calculator`, which check only `EngineFactoryProtocol`.
 - **`BaseTrajData.interpolate` uses the Hermite step convention of the engines (and now matches the cythonized core).** It interpolated every
   field from the three points (3-point PCHIP, or linear). The three points are consecutive states of an integration, so `(p0, p1)` and
   `(p1, p2)` are integration steps: the point is now located on the cubic Hermite interpolant of the step that brackets the key value

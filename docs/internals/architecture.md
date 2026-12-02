@@ -19,7 +19,7 @@
 - [py_ballisticcalc.drag_model][] and [py_ballisticcalc.drag_tables][] provide the drag lookup and interpolation used by the integrators.
 
 ### 4. Integration engines
-- Engines implement [EngineProtocol][py_ballisticcalc.interface.EngineProtocol] (see `py_ballisticcalc.generics.engine`).
+- Engines implement [EngineProtocol][py_ballisticcalc.generics.engine.EngineProtocol] (see `py_ballisticcalc.generics.engine`).
 - Cython engines are compiled in `py_ballisticcalc.exts/py_ballisticcalc_exts` for performance.  See `engines.pyx` for the engine implementations.
   
 ### 5. Trajectory data and events
