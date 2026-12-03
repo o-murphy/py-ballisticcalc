@@ -75,6 +75,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The cythonized engines get the solver part with the bclibc repin.
 
 ### Fixed
+- **`find_max_range` brackets: same behaviour on every engine.** A reversed bracket such as `(30, 10)` returned 0 ft on the SciPy engines, but on the
+  Python and cythonized engines it is not searched and gives the range of the launch angle in the middle of the bracket (here 20 deg, 13686 ft): the
+  SciPy engines now do the same. A NaN or infinite bound returned a number on the Python and SciPy engines but raises `SolverRuntimeError` on the
+  cythonized ones: the Python and SciPy engines now raise `SolverRuntimeError` too (for a level or uphill line of sight; the cythonized engines
+  are unchanged). `tests/test_engine_api_conformance.py` pins both on every engine; the `EngineProtocol.find_max_range` docstring states the contract.
 - **The max-range and zero search with a cant bracket only the reachable elevations (C38).** `set_aim` clamps an elevation beyond
   `asin(R)`, `R = hypot(sin L, cos L cos(cant))`, so the first golden-section probes of the (0, 90 deg) bracket of `find_max_range` (34.4 and
   55.6 deg, both above the 30 deg limit of a 60 deg cant at a horizontal look angle) fell on one clamped shot, tied, and the search walked

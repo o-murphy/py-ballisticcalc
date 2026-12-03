@@ -599,6 +599,17 @@ bclibc).  Realistic flights are under ~400 s; a probe that exceeds it reports "n
 until the (lifted) drop limit, which for a steep line of sight takes minutes."""
 
 
+def validate_angle_bracket(angle_bracket_deg: tuple[float, float]) -> None:
+    """Check the `angle_bracket_deg` of `find_max_range`: both bounds must be finite.
+
+    Raises:
+        SolverRuntimeError: If a bound is NaN or infinite (as the cythonized engines, whose first probe is then not finite).
+    """
+    low, high = angle_bracket_deg
+    if not (math.isfinite(low) and math.isfinite(high)):
+        raise SolverRuntimeError(f"Non-finite angle bracket for the maximum range search: {angle_bracket_deg!r}")
+
+
 def reachable_elevation_limit_rad(props: ShotProps) -> float:
     """Largest total barrel elevation (radians, in the vertical plane) the canted sight plane of `props` can reach.
 
@@ -658,6 +669,9 @@ class BaseIntegrationEngine(ABC, EngineProtocol):
             it is degenerate, or the shot starts below `cMinimumAltitude`), the range is 0 ft and the angle is
             meaningless.  `find_zero_angle` / `find_zero_point` then raise `OutOfRangeError` with a max_range of 0 ft.
 
+        Raises:
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite.
+
         Note:
             Does not check for weird situations, like backward-bending trajectories,
             where the max range occurs with launch angle less than the look angle.
@@ -686,6 +700,7 @@ class BaseIntegrationEngine(ABC, EngineProtocol):
             return max_range, Angular.Radian(props.look_angle_rad)
         # endregion Virtually vertical shot
 
+        validate_angle_bracket(angle_bracket_deg)
         t_calls = 0
 
         def range_for_angle(angle_rad: float) -> float:
