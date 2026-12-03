@@ -8,16 +8,11 @@ from typing import Any
 from py_ballisticcalc_exts.traj_data import CythonizedBaseTrajData
 
 from py_ballisticcalc.engines.base_engine import BaseEngineConfigDict
-from py_ballisticcalc.exceptions import SolverRuntimeError
+from py_ballisticcalc.exceptions import InterceptionError as InterceptionError  # the class the compiled code raises
 from py_ballisticcalc.generics.engine import EngineProtocol
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.trajectory_data import HitResult, TrajectoryData, TrajFlag
 from py_ballisticcalc.unit import Angular, Distance
-
-class InterceptionError(SolverRuntimeError):
-    def __init__(self, *args, last_data: tuple[CythonizedBaseTrajData, TrajectoryData]): ...
-    @property
-    def last_data(self) -> tuple[CythonizedBaseTrajData, TrajectoryData]: ...
 
 class CythonizedBaseIntegrationEngine(EngineProtocol):
     """Base Cython wrapper for C/С++ based binary engine. Implements EngineProtocol"""
@@ -76,9 +71,15 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
             shot_info (Shot): The shot information.
             angle_bracket_deg (tuple[float, float], optional):
                 The angle bracket in degrees to search for max range. Defaults to (0, 90).
+                A reversed bracket (low > high) is not searched: the range is that of the launch angle in its middle.
 
         Returns:
             tuple[Distance, Angular]: The maximum slant range and the launch angle to reach it.
+            If no launch angle of the bracket crosses the line of sight, the range is 0 ft and the angle is meaningless.
+
+        Raises:
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite (for a level or uphill line of sight
+                without a cant).
         """
 
     def find_zero_angle(self, shot_info: Shot, distance: Distance, lofted: bool = False) -> Angular:
@@ -128,6 +129,10 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
 
         Returns:
             TrajectoryData: The trajectory data at the apex.
+
+        Raises:
+            SolverRuntimeError: If no apex is found in the trajectory.
+            ValueError: If the barrel elevation is not greater than 0.
         """
 
     def zero_angle(self, shot_info: Shot, distance: Distance) -> Angular:
@@ -216,11 +221,14 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
         Returns:
             tuple[CythonizedBaseTrajData, TrajectoryData]:
                 A tuple containing:
-                - CythonizedBaseTrajData: The interpolated raw data point.
+                - CythonizedBaseTrajData: The interpolated raw data point (the compiled counterpart of the
+                  `BaseTrajData` that the Python engines return; `EngineProtocol` types it as `Any`).
                 - TrajectoryData: The fully processed trajectory data point.
 
         Raises:
-            InterceptionError: If the underlying C++ integration fails to find
-                the target point (e.g., due to insufficient range or data issues).
+            AttributeError: If `key_attribute` is not a supported raw key.
+            InterceptionError: (`py_ballisticcalc.exceptions.InterceptionError`) If the integration ends before the
+                key reaches the value; `last_data` is the last integrated point as
+                `(CythonizedBaseTrajData, TrajectoryData)`.
             SolverRuntimeError: If some other internal error occured
         """
