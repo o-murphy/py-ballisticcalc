@@ -71,10 +71,15 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
             shot_info (Shot): The shot information.
             angle_bracket_deg (tuple[float, float], optional):
                 The angle bracket in degrees to search for max range. Defaults to (0, 90).
+                A reversed bracket (low > high) is not searched: the range is that of the launch angle in its middle.
 
         Returns:
             tuple[Distance, Angular]: The maximum slant range and the launch angle to reach it.
             If no launch angle of the bracket crosses the line of sight, the range is 0 ft and the angle is meaningless.
+
+        Raises:
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite (for a level or uphill line of sight
+                without a cant).
         """
 
     def find_zero_angle(self, shot_info: Shot, distance: Distance, lofted: bool = False) -> Angular:

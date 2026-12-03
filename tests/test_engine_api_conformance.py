@@ -17,6 +17,7 @@ import warnings
 import pytest
 
 from py_ballisticcalc import Calculator, DragModel, Shot, TableG7, Weapon
+from py_ballisticcalc.exceptions import SolverRuntimeError
 from py_ballisticcalc.generics.engine import EngineProtocol
 from py_ballisticcalc.munition import Ammo
 from py_ballisticcalc.unit import Angular, Distance, Velocity
@@ -91,13 +92,60 @@ def test_find_apex_needs_a_positive_barrel_elevation(loaded_engine_instance, ele
 
 @pytest.mark.parametrize("bracket", [(0.0, 0.0), (-5.0, -1.0)], ids=["degenerate", "below_horizon"])
 def test_find_max_range_without_a_crossing_does_not_raise(loaded_engine_instance, bracket):
-    """A bracket with no launch angle that comes back down through the line of sight returns 0 ft, never raises.
-
-    Not pinned, because the engines differ: a reversed bracket (30, 10) is searched as (10, 30) by the Python and cythonized
-    engines (13686 ft) but gives 0 ft on SciPy, and a NaN bracket raises ``SolverRuntimeError`` on the cythonized engines
-    but returns a number on the Python and SciPy ones.
-    """
+    """A bracket with no launch angle that comes back down through the line of sight returns 0 ft, never raises."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")  # one "No ZERO_DOWN found" warning per probe
         max_range, _ = Calculator(engine=loaded_engine_instance).find_max_range(_shot(), bracket)
     assert max_range >> Distance.Foot == 0.0
+
+
+def test_find_max_range_of_a_reversed_bracket_is_the_range_at_its_middle(loaded_engine_instance):
+    """A reversed bracket (30, 10) is not searched: the answer is the range of the launch angle in the middle, 20 degrees.
+
+    The same on every engine (the SciPy engine used to return 0 ft).  The value is that of the cythonized engines for
+    ``_shot()`` (13685.77 ft); the SciPy engines integrate with their own tolerance, so it is compared at 1e-3.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        max_range, angle = Calculator(engine=loaded_engine_instance).find_max_range(_shot(), (30.0, 10.0))
+    assert max_range >> Distance.Foot == pytest.approx(13685.77, rel=1e-3)
+    assert angle >> Angular.Degree == pytest.approx(20.0, abs=1e-6)
+
+
+@pytest.mark.parametrize(
+    "bracket",
+    [
+        (float("nan"), 90.0),
+        (0.0, float("nan")),
+        (float("nan"), float("nan")),
+        (0.0, float("inf")),
+        (float("-inf"), 90.0),
+        (float("-inf"), float("inf")),
+        (float("inf"), float("inf")),
+        (float("-inf"), float("-inf")),
+        (float("inf"), 0.0),
+        (0.0, float("-inf")),
+    ],
+    ids=[
+        "nan_low",
+        "nan_high",
+        "nan_both",
+        "inf_high",
+        "inf_low",
+        "inf_both",
+        "inf_inf",
+        "ninf_ninf",
+        "inf_low_0",
+        "ninf_high",
+    ],
+)
+def test_find_max_range_with_a_non_finite_bracket_raises(loaded_engine_instance, bracket):
+    """A NaN or infinite bound raises ``SolverRuntimeError`` on every engine (a level shot without a cant).
+
+    The cythonized engines raise it when the first probe cannot be integrated.  They do not raise for a downhill line of
+    sight (0 ft) or with a cant (the bound is clamped to the reachable elevations), which is not pinned.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(SolverRuntimeError):
+            Calculator(engine=loaded_engine_instance).find_max_range(_shot(), bracket)

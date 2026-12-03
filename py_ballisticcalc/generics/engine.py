@@ -338,12 +338,17 @@ class EngineProtocol(Protocol):
 
         Args:
             shot_info: Complete shot configuration (gun, ammo, environment, look angle).
-            angle_bracket_deg: Bracket in degrees of the launch angles to search.
+            angle_bracket_deg: Bracket `(low, high)` in degrees of the launch angles to search.  Both bounds must be
+                finite.  A reversed bracket (`low > high`) is not searched: the range is that of the launch angle in the
+                middle of the bracket.
 
         Returns:
             A pair of the maximum slant range and the launch angle to reach it.  If no launch angle of the
             bracket crosses the line of sight (the bracket lies below the look angle, it is degenerate, or the shot
             starts below the minimum altitude), the range is 0 ft and the angle is meaningless.
+
+        Raises:
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite.
         """
         ...
 

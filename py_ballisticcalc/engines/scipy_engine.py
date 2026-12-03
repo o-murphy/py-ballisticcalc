@@ -101,6 +101,7 @@ from py_ballisticcalc.engines.base_engine import (
     _with_key_value,
     _ZeroCalcStatus,
     reachable_elevation_limit_rad,
+    validate_angle_bracket,
     with_no_minimum_velocity,
 )
 from py_ballisticcalc.exceptions import OutOfRangeError, RangeError, SolverRuntimeError, ZeroFindingError
@@ -692,6 +693,7 @@ class SciPyIntegrationEngine(BaseIntegrationEngine):
         Raises:
             ImportError: If SciPy is not installed.
             OutOfRangeError: If the optimizer fails.
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite.
         """
 
         # region Virtually vertical shot
@@ -711,6 +713,17 @@ class SciPyIntegrationEngine(BaseIntegrationEngine):
                 return 0.0  # No crossing counts as zero range (as in bclibc), not an internal sentinel.
             # Return value penalizes distance by slant height, which we want to be zero.
             return (cross.slant_distance >> Distance.Foot) - abs(cross.slant_height >> Distance.Foot)
+
+        validate_angle_bracket(angle_bracket_deg)
+        if angle_bracket_deg[0] > angle_bracket_deg[1]:
+            # A reversed bracket is not searched, as in the Python and cythonized engines: the range is that of the
+            # launch angle in the middle of the bracket.
+            a, b = math.radians(angle_bracket_deg[0]), math.radians(angle_bracket_deg[1])
+            if props.cant_sine != 0.0:
+                limit = reachable_elevation_limit_rad(props)
+                a, b = max(a, -limit), min(b, limit)
+            angle_rad = (a + b) / 2
+            return Distance.Feet(range_for_angle(angle_rad)), Angular.Radian(angle_rad)
 
         lower_rad = float(max(props.look_angle_rad, math.radians(angle_bracket_deg[0])))
         upper_rad = math.radians(angle_bracket_deg[1])
