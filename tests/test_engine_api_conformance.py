@@ -65,11 +65,17 @@ def test_engine_method_signature_is_compatible(loaded_engine_instance, name):
     assert parameters[: len(expected)] == expected, f"{name}{parameters} does not start with {expected}"
 
 
-def _shot(relative_angle_deg: float | None = None) -> Shot:
+def _shot(
+    relative_angle_deg: float | None = None, look_angle_deg: float | None = None, cant_angle_deg: float | None = None
+) -> Shot:
     shot = Shot(
         weapon=Weapon(sight_height=Distance.Meter(0.1), twist=Distance.Inch(11)),
         ammo=Ammo(DragModel(0.243, TableG7), Velocity.MPS(800.0)),
     )
+    if look_angle_deg is not None:
+        shot.look_angle = Angular.Degree(look_angle_deg)
+    if cant_angle_deg is not None:
+        shot.cant_angle = Angular.Degree(cant_angle_deg)
     if relative_angle_deg is not None:
         shot.relative_angle = Angular.Degree(relative_angle_deg)
     return shot
@@ -140,12 +146,47 @@ def test_find_max_range_of_a_reversed_bracket_is_the_range_at_its_middle(loaded_
     ],
 )
 def test_find_max_range_with_a_non_finite_bracket_raises(loaded_engine_instance, bracket):
-    """A NaN or infinite bound raises ``SolverRuntimeError`` on every engine (a level shot without a cant).
-
-    The cythonized engines raise it when the first probe cannot be integrated.  They do not raise for a downhill line of
-    sight (0 ft) or with a cant (the bound is clamped to the reachable elevations), which is not pinned.
-    """
+    """A NaN or infinite bound raises ``SolverRuntimeError`` on every engine (a level shot without a cant)."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         with pytest.raises(SolverRuntimeError):
             Calculator(engine=loaded_engine_instance).find_max_range(_shot(), bracket)
+
+
+@pytest.mark.parametrize(
+    "bracket",
+    [
+        (float("nan"), 90.0),
+        (0.0, float("nan")),
+        (0.0, float("inf")),
+        (float("-inf"), 90.0),
+        (float("nan"), float("nan")),
+    ],
+    ids=["nan_low", "nan_high", "inf_high", "inf_low", "nan_both"],
+)
+@pytest.mark.parametrize(
+    "look_deg, cant_deg",
+    [(0.0, 30.0), (-10.0, 0.0), (-10.0, 30.0), (10.0, 30.0)],
+    ids=["level_cant", "downhill", "downhill_cant", "uphill_cant"],
+)
+def test_find_max_range_with_a_non_finite_bracket_raises_at_every_look_angle_and_cant(
+    loaded_engine_instance, bracket, look_deg, cant_deg
+):
+    """A NaN or infinite bound raises ``SolverRuntimeError`` for a downhill line of sight and with a cant too.
+
+    The cythonized engines used to return 0 ft for a downhill look angle and, with a cant, to clamp the bound to the
+    reachable elevations (swallowing a NaN); bclibc f7684c3 rejects the bound before the search, as the Python engines do.
+    """
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with pytest.raises(SolverRuntimeError):
+            Calculator(engine=loaded_engine_instance).find_max_range(_shot(None, look_deg, cant_deg), bracket)
+
+
+@pytest.mark.parametrize("bracket", [(0.0, 0.0), (-5.0, -1.0)], ids=["degenerate", "below_horizon"])
+def test_find_max_range_without_a_crossing_does_not_raise_with_a_cant(loaded_engine_instance, bracket):
+    """The finite brackets without a crossing still return 0 ft (no raise) with a cant."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        max_range, _ = Calculator(engine=loaded_engine_instance).find_max_range(_shot(None, 0.0, 30.0), bracket)
+    assert max_range >> Distance.Foot == 0.0

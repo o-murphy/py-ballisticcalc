@@ -603,7 +603,7 @@ def validate_angle_bracket(angle_bracket_deg: tuple[float, float]) -> None:
     """Check the `angle_bracket_deg` of `find_max_range`: both bounds must be finite.
 
     Raises:
-        SolverRuntimeError: If a bound is NaN or infinite (as the cythonized engines, whose first probe is then not finite).
+        SolverRuntimeError: If a bound is NaN or infinite (at every look angle and cant, as the cythonized engines).
     """
     low, high = angle_bracket_deg
     if not (math.isfinite(low) and math.isfinite(high)):

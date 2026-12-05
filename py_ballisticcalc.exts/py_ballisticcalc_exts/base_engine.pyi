@@ -78,8 +78,7 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
             If no launch angle of the bracket crosses the line of sight, the range is 0 ft and the angle is meaningless.
 
         Raises:
-            SolverRuntimeError: If a bound of the bracket is NaN or infinite (for a level or uphill line of sight
-                without a cant).
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite (at every look angle and cant).
         """
 
     def find_zero_angle(self, shot_info: Shot, distance: Distance, lofted: bool = False) -> Angular:
