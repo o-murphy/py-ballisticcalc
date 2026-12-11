@@ -12,7 +12,7 @@ from py_ballisticcalc.unit import Vector
 __all__ = ("CythonizedBaseTrajData", "CythonizedBaseTrajSeq")
 
 class CythonizedBaseTrajSeq:
-    """Contiguous C buffer of BCLIBC_BaseTrajData points with fast append and interpolation.
+    """Contiguous C buffer of BaseTrajData points (a bclibc C ABI trajectory handle) with fast append and interpolation.
 
     Python-facing access lazily creates lightweight CythonizedBaseTrajData objects; internal
         nogil helpers work directly on the C buffer for speed.
@@ -61,7 +61,7 @@ class CythonizedBaseTrajSeq:
         """Get CythonizedBaseTrajData where value == slant_height === position.y*cos(a) - position.x*sin(a)."""
 
 class CythonizedBaseTrajData:
-    """Lightweight wrapper for a single BCLIBC_BaseTrajData point."""
+    """Lightweight wrapper for a single BaseTrajData point."""
 
     __slots__ = ("mach", "position", "time", "velocity")
 

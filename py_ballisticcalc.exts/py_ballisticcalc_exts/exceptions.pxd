@@ -1,17 +1,21 @@
-# bclibc never throws: its methods return a BCLIBC_Result (see result.pxd). This module turns
-# the solver payloads of a BCLIBC_Error into the rich py_ballisticcalc.exceptions types the old
-# dynamic_cast-based exception_dispatch raised from a caught C++ exception; every other error
-# falls through to raise_std_error(), i.e. Cython's own default `except +` mapping.
+# The failures of the engine operations. bclibc never throws: a function returns a status and fills a BCLIBCFFI_Error. This
+# module turns the solver statuses and their payloads into the py_ballisticcalc.exceptions types; every other status is
+# mapped as raise_std_error() (result.pxd) does. Status to exception: docs/abi_v3/plan.md (2.1).
 
-from py_ballisticcalc_exts.result cimport (
-    BCLIBC_Error,
-    BCLIBC_ErrorKind,
+from py_ballisticcalc_exts._bcffi cimport (
+    BCLIBCFFI_Error,
+    BCLIBCFFI_ERR_SOLVER_RUNTIME,
+    BCLIBCFFI_ERR_OUT_OF_RANGE,
+    BCLIBCFFI_ERR_ZERO_FINDING,
+    BCLIBCFFI_ERR_INTERCEPTION,
+    BCLIBCFFI_ERR_DOMAIN,
+    BCLIBCFFI_ERR_INVALID_ARGUMENT,
+    BCLIBCFFI_ERR_OUT_OF_BOUNDS,
 )
+from py_ballisticcalc_exts.result cimport error_message
 from py_ballisticcalc_exts.traj_data cimport (
-    BCLIBC_BaseTrajData,
-    BCLIBC_TrajectoryData,
     CythonizedBaseTrajData,
-    TrajectoryData_from_cpp,
+    TrajectoryData_from_c,
 )
 from py_ballisticcalc_exts.bind cimport (
     feet_from_c,
@@ -19,28 +23,13 @@ from py_ballisticcalc_exts.bind cimport (
 )
 
 
-cdef extern from "bclibc/exceptions.hpp" namespace "bclibc" nogil:
-    cdef cppclass BCLIBC_SolverOutOfRangeError:
-        double requested_distance_ft
-        double max_range_ft
-        double look_angle_rad
-
-    cdef cppclass BCLIBC_SolverZeroFindingError:
-        double zero_finding_error
-        int iterations_count
-        double last_barrel_elevation_rad
-
-    cdef cppclass BCLIBC_SolverInterceptionError:
-        BCLIBC_BaseTrajData raw_data
-        BCLIBC_TrajectoryData full_data
-
-
 cdef inline str strip_core_decoration(str message):
     """Drops the kind prefix the C++ core puts on some messages, to match the pure-Python engines' text.
 
-    "Value error (X)." -> "X." and "Runtime error (X)" -> "X": the exact prefix, and the ')' that closes it
+    "Value error (X)." -> "X." and "Runtime error (X)" -> "X": the exact prefix, and the last ')' of the message
     (the text after it, such as the final period, is kept). Anything else, including the complete messages of
-    the zero-finding errors, passes through unchanged.
+    the zero-finding errors, passes through unchanged. The rule is the one of the header (Error messages are verbatim),
+    and it applies to the messages of the engine operations only.
 
     OutOfRangeError is deliberately NOT normalised: the Python engines report the caller's unit, the C++ core
     feet plus ". Out of range". That difference is intentional and documented.
@@ -55,52 +44,46 @@ cdef inline str strip_core_decoration(str message):
     return message
 
 
-cdef inline void raise_engine_error(const BCLIBC_Error &err):
-    """Raises the py_ballisticcalc exception matching a failed BCLIBC_BaseEngine call.
+cdef inline void raise_engine_error(const BCLIBCFFI_Error *err):
+    """Raises the py_ballisticcalc exception matching a failed engine operation.
 
-    BCLIBC_Solver{OutOfRange,ZeroFinding,Interception,Runtime}Error -> OutOfRangeError,
-    ZeroFindingError, InterceptionError, SolverRuntimeError; the std kinds ->
-    ValueError/IndexError/RuntimeError as raise_std_error() maps them.
-    Every message goes through strip_core_decoration().
+    SOLVER_RUNTIME, OUT_OF_RANGE, ZERO_FINDING and INTERCEPTION -> SolverRuntimeError, OutOfRangeError, ZeroFindingError
+    and InterceptionError (the payload of the last valid point is read only for INTERCEPTION); DOMAIN and INVALID_ARGUMENT
+    -> ValueError, OUT_OF_BOUNDS -> IndexError, anything else (LOGIC, RUNTIME, the reserved 5, an unknown status) ->
+    RuntimeError. Every message goes through strip_core_decoration().
     """
     from py_ballisticcalc.exceptions import (
         OutOfRangeError, ZeroFindingError, InterceptionError, SolverRuntimeError,
     )
-    cdef BCLIBC_ErrorKind kind = err.kind()
-    cdef str message = strip_core_decoration(err.what().decode("utf-8"))
-    cdef const BCLIBC_SolverOutOfRangeError *out_of_range
-    cdef const BCLIBC_SolverZeroFindingError *zero_finding
-    cdef const BCLIBC_SolverInterceptionError *interception
+    cdef int code = err.code
+    cdef str message = strip_core_decoration(error_message(err))
     cdef CythonizedBaseTrajData raw_data
     cdef object py_full_data
 
-    if kind == BCLIBC_ErrorKind.SolverOutOfRange:
-        out_of_range = err.payload[BCLIBC_SolverOutOfRangeError]()
+    if code == BCLIBCFFI_ERR_OUT_OF_RANGE:
         raise OutOfRangeError(
-            feet_from_c(out_of_range.requested_distance_ft),
-            feet_from_c(out_of_range.max_range_ft),
-            rad_from_c(out_of_range.look_angle_rad),
+            feet_from_c(err.f64_0),
+            feet_from_c(err.f64_1),
+            rad_from_c(err.f64_2),
             message,
         )
-    elif kind == BCLIBC_ErrorKind.SolverZeroFinding:
-        zero_finding = err.payload[BCLIBC_SolverZeroFindingError]()
+    elif code == BCLIBCFFI_ERR_ZERO_FINDING:
         raise ZeroFindingError(
-            zero_finding.zero_finding_error,
-            zero_finding.iterations_count,
-            rad_from_c(zero_finding.last_barrel_elevation_rad),
+            err.f64_0,
+            err.i32_0,
+            rad_from_c(err.f64_1),
             message,
         )
-    elif kind == BCLIBC_ErrorKind.SolverInterception:
-        interception = err.payload[BCLIBC_SolverInterceptionError]()
+    elif code == BCLIBCFFI_ERR_INTERCEPTION:
         raw_data = CythonizedBaseTrajData()
-        raw_data._this = interception.raw_data
-        py_full_data = TrajectoryData_from_cpp(interception.full_data)
+        raw_data._this = err.raw_data
+        py_full_data = TrajectoryData_from_c(&err.full_data)
         raise InterceptionError(message, (raw_data, py_full_data))
-    elif kind == BCLIBC_ErrorKind.SolverRuntime:
+    elif code == BCLIBCFFI_ERR_SOLVER_RUNTIME:
         raise SolverRuntimeError(message)
-    elif kind == BCLIBC_ErrorKind.Domain or kind == BCLIBC_ErrorKind.InvalidArgument:
-        raise ValueError(message)  # the mapping of raise_std_error(), with the undecorated text
-    elif kind == BCLIBC_ErrorKind.OutOfRange:
+    elif code == BCLIBCFFI_ERR_DOMAIN or code == BCLIBCFFI_ERR_INVALID_ARGUMENT:
+        raise ValueError(message)
+    elif code == BCLIBCFFI_ERR_OUT_OF_BOUNDS:
         raise IndexError(message)
     else:
         raise RuntimeError(message)

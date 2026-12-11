@@ -1,9 +1,7 @@
 # setuptools-scm uses git ls-files which does not recurse into submodules by
 # default, so we list the submodule content explicitly for sdist.
 recursive-include py_ballisticcalc_exts/external/bclibc/include *.hpp *.h
-recursive-include py_ballisticcalc_exts/external/bclibc/src *.cpp *.ipp
+recursive-include py_ballisticcalc_exts/external/bclibc/src *.cpp *.ipp *.hpp
 
-# Local Python-binding sources and Cython files
-recursive-include py_ballisticcalc_exts/include *.hpp *.h
-recursive-include py_ballisticcalc_exts/src *.cpp
+# Cython files (the exts bind only the public C header of bclibc: no local C++ sources)
 recursive-include py_ballisticcalc_exts *.pyx *.pxd *.pyi

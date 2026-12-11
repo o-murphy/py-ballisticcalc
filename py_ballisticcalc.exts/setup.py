@@ -79,7 +79,7 @@ if ENABLE_CYTHON_SAFETY:
     )
 
 
-FORCE_CYTHON_MACROS = [("__CYTHON__", "1")]
+FORCE_CYTHON_MACROS: list[tuple[str, str | None]] = []
 
 # Cross-compiled target detection.
 # NOTE: platform.system() reports the *host* OS under cross-compilation
@@ -133,26 +133,24 @@ USE_LIMITED_API = (
 )
 
 EXTENSIONS_BASE_DIR = Path("py_ballisticcalc_exts")
-SRC_DIR_PATH = EXTENSIONS_BASE_DIR / "src"
-INCLUDE_DIR_PATH = EXTENSIONS_BASE_DIR / "include"
 
 # bclibc git submodule (lives inside the package so it ships with wheels)
 BCLIBC_DIR = EXTENSIONS_BASE_DIR / "external/bclibc"
 BCLIBC_SRC_DIR = BCLIBC_DIR / "src"
 BCLIBC_INCLUDE_DIR = BCLIBC_DIR / "include"
 
-# Use absolute paths for include directories
+# The extension binds ONLY the public C header of bclibc (bclibc/ffi/bclibc_ffi.h), declared in _bcffi.pxd. The C ABI
+# unit (src/ffi/bclibc_ffi.cpp) and the core behind it are compiled into the modules that call the ABI, as the old
+# engine modules compiled the core into themselves: every module stays self-contained (Android and iOS cannot resolve a
+# companion shared library at load time). No C++ type of the core crosses into the Cython code any more.
 include_dirs = [
-    str(EXTENSIONS_BASE_DIR),  # For .pxd files and include/bclibc/py_bind.hpp
-    str(SRC_DIR_PATH),  # For source-level headers
-    str(INCLUDE_DIR_PATH),  # For bclibc/py_bind.hpp (short form)
-    str(BCLIBC_DIR),  # For include/bclibc/*.hpp (submodule)
-    str(BCLIBC_INCLUDE_DIR),  # For bclibc/*.hpp (submodule, short form)
+    str(BCLIBC_INCLUDE_DIR),  # bclibc/ffi/bclibc_ffi.h, and the core's headers for the unit below
+    str(BCLIBC_SRC_DIR),  # src/ffi/bclibc_ffi_detail.hpp is found next to the unit; kept for the core's private headers
 ]
 
 # Define all C source files and their paths
 SOURCE_PATHS = {
-    # C++ Sources from bclibc submodule:
+    # The core (static library target `bclibc_core` of bclibc's CMakeLists.txt):
     "interp": BCLIBC_SRC_DIR / "interp.cpp",
     "types": BCLIBC_SRC_DIR / "base_types.cpp",
     "traj_data": BCLIBC_SRC_DIR / "traj_data.cpp",
@@ -164,51 +162,33 @@ SOURCE_PATHS = {
     "dormand_prince": BCLIBC_SRC_DIR / "dormand_prince.cpp",
     "tsitouras": BCLIBC_SRC_DIR / "tsitouras.cpp",
     "velocity_verlet": BCLIBC_SRC_DIR / "velocity_verlet.cpp",
-    # Local Python-binding source (not in submodule):
-    "bind": SRC_DIR_PATH / "py_bind.cpp",
+    # The C ABI (target `bclibc_ffi`); it references every integrator, so it needs the whole core:
+    "ffi": BCLIBC_SRC_DIR / "ffi" / "bclibc_ffi.cpp",
 }
 
 # Define dependencies for each extension as a dictionary
 # Keys are extension names (as in extension_names list)
 # Values are lists of C source file keys from SOURCE_PATHS that they depend on.
 
-_BASE_TYPES_DEPS = {"types"}
-_INTERP_DEPS = {"interp"}
-_TRAJ_DATA_DEPS = {*_BASE_TYPES_DEPS, *_INTERP_DEPS, "traj_data"}
-_BIND_DEPS = {*_BASE_TYPES_DEPS, "bind"}
-_ENGINE_DEPS = {*_BIND_DEPS, *_TRAJ_DATA_DEPS, "traj_filter", "engine"}
-_RK4_DEPS = {*_ENGINE_DEPS, "rk4"}
-_EULER_DEPS = {*_ENGINE_DEPS, "euler"}
-_CASH_KARP_DEPS = {*_ENGINE_DEPS, "cash_karp"}
-# The generic adaptive core is independent of both public method wrappers.
-_DORMAND_PRINCE_DEPS = {*_ENGINE_DEPS, "dormand_prince"}
-_TSITOURAS_DEPS = {*_ENGINE_DEPS, "tsitouras"}
-_VELOCITY_VERLET_DEPS = {*_ENGINE_DEPS, "velocity_verlet"}
-_ENGINES_DEPS = {
-    *_RK4_DEPS,
-    *_EULER_DEPS,
-    *_CASH_KARP_DEPS,
-    *_DORMAND_PRINCE_DEPS,
-    *_TSITOURAS_DEPS,
-    *_VELOCITY_VERLET_DEPS,
-}
-_TEST_DEPS = {*_ENGINE_DEPS, *_RK4_DEPS, *_EULER_DEPS, *_VELOCITY_VERLET_DEPS}
+# What a module that calls the C ABI links: the unit and all of the core.
+_ABI_DEPS = set(SOURCE_PATHS)
 
 C_EXTENSION_DEPS = {
     # Test modules (expose internal C functions for tests only)
 }
 
 CPP_EXTENSION_DEPS = {
-    "bind": _BIND_DEPS,
-    "traj_data": _TRAJ_DATA_DEPS,
-    "base_engine": _ENGINE_DEPS,
-    "engines": _ENGINES_DEPS,
+    # no calls into the C ABI: constants, structs and Python objects only
+    "bind": set(),
+    # the dense trajectory and the interpolation helpers
+    "traj_data": _ABI_DEPS,
+    # the engine base class: the engine descriptor and its operations
+    "base_engine": _ABI_DEPS,
+    # the six engines call the C ABI through the base class (set_method, tolerances, step stats)
+    "engines": set(),
     # Test modules (expose internal C++ functions for tests only)
-    "_test_helpers": _TEST_DEPS,
-    "_test_engine": _TEST_DEPS,
+    "_test_helpers": set(),
 }
-
-TEST_EXTENSIONS_DEPS = {}
 
 # Platform-specific compiler flags
 is_msvc = platform.system() == "Windows"
@@ -222,6 +202,8 @@ if is_msvc:
     c_compile_args = ["/O2", "/W3"]
     cpp_compile_args = ["/O2", "/W3", "/std:c++17", "/EHs-c-", "/GR-"]
     cpp_extra_link_args = []
+    # the unit is compiled into the module: its functions are exported by the module, not imported (see bclibc_ffi.h)
+    FORCE_CYTHON_MACROS.append(("BCLIBC_FFI_EXPORT", None))
     # Crucial for MSVC on ARM
     if platform.machine().startswith("ARM"):
         c_compile_args.append("/fp:precise")
@@ -235,7 +217,7 @@ elif IS_IOS:
     cpp_extra_link_args = ["-stdlib=libc++"]
 elif is_macos:
     c_compile_args = ["-g", "-O0", "-std=c99"]
-    cpp_compile_args = ["-O3", "-Wall", "-std=c++17", "-fno-exceptions", "-fno-rtti"]
+    cpp_compile_args = ["-O3", "-Wall", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off"]
     cpp_extra_link_args = ["-stdlib=libc++"]
     os.environ["CC"] = "clang"
     os.environ["CXX"] = "clang++"
@@ -253,7 +235,9 @@ else:
     # GCC/Clang flags (also covers Android and iOS cross-builds, which use a
     # GNU-compatible clang toolchain via their respective NDK/Xcode setups)
     c_compile_args = ["-g", "-O0", "-std=c99"]
-    cpp_compile_args = ["-x", "c++", "-std=c++17", "-O3", "-Wall", "-g", "-fno-exceptions", "-fno-rtti"]
+    # -ffp-contract=off: no fused multiply-add on targets that have one, so the results are those of the bclibc library
+    # (its CMake build says the same) and of the other bindings, bit for bit
+    cpp_compile_args = ["-x", "c++", "-std=c++17", "-O3", "-Wall", "-g", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off"]
     if DISABLE_STRIP:
         cpp_extra_link_args = []
     else:

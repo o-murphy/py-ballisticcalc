@@ -3,46 +3,91 @@
 Low-level, high-performance trajectory buffer and interpolation helpers (Cython).
 
 This module provides:
-- CythonizedBaseTrajSeq: a contiguous C buffer of BCLIBC_BaseTrajData items with append/reserve access.
+- CythonizedBaseTrajSeq: a contiguous C buffer of BCLIBCFFI_BaseTrajData steps (the bclibc C ABI's BCLIBCFFI_TrajSeq) with
+    append/index access.
 - Monotone-preserving PCHIP (cubic Hermite) interpolation on the raw buffer without
     allocating Python objects.
 - Convenience methods to locate and interpolate a point by an independent variable
     (time, mach, position.{x,y,z}, velocity.{x,y,z}) and slant_height.
 
-Design note: nogil helpers operate on a tiny C struct view of the sequence to avoid
-passing Python cdef-class instances into nogil code paths.
+Design note: the sequence is owned by the C library; every method calls the C ABI on the handle and builds the Python
+result from the filled struct. A failure is a status plus a BCLIBCFFI_Error that raise_std_error() turns into the exception.
 """
 
 from cython cimport final
-from py_ballisticcalc_exts.bind cimport _attribute_to_key, v3d_to_vector
-from py_ballisticcalc_exts.result cimport BCLIBC_Result, monostate, raise_std_error
-from libcpp.functional cimport reference_wrapper
+from libc.stdint cimport int32_t, INT32_MAX
+from py_ballisticcalc_exts._bcffi cimport (
+    BCLIBCFFI_BaseTrajData,
+    BCLIBCFFI_Error,
+    BCLIBCFFI_TrajectoryData,
+    BCLIBCFFI_TrajSeq,
+    BCLIBCFFI_ERR_DOMAIN,
+    BCLIBCFFI_get_version,
+    BCLIBCFFI_traj_seq_create,
+    BCLIBCFFI_traj_seq_destroy,
+    BCLIBCFFI_traj_seq_append,
+    BCLIBCFFI_traj_seq_length,
+    BCLIBCFFI_traj_seq_get,
+    BCLIBCFFI_traj_seq_get_at,
+    BCLIBCFFI_traj_seq_get_at_slant_height,
+    BCLIBCFFI_traj_seq_interpolate_at,
+    BCLIBCFFI_base_traj_interpolate,
+)
+from py_ballisticcalc_exts.bind cimport _attribute_to_key, vector_from_xyz, check_abi_version
+from py_ballisticcalc_exts.result cimport raise_std_error, error_message
 from py_ballisticcalc.trajectory_data import TrajectoryData, TrajFlag
 
 __all__ = ('CythonizedBaseTrajSeq', 'CythonizedBaseTrajData')
+
+check_abi_version(BCLIBCFFI_get_version())
+
+
+cdef inline int32_t _index_to_c(Py_ssize_t idx):
+    """An index as the C ABI takes it. A sequence holds fewer than 2**31 steps (an ABI count is 32 bits), so an index outside
+    the 32-bit range is out of bounds like any other: it is clamped to the nearest 32-bit value, and the library answers
+    with its out-of-bounds error (the message does not carry the index)."""
+    if idx > INT32_MAX:
+        return INT32_MAX
+    if idx < -INT32_MAX:
+        return -INT32_MAX
+    return <int32_t>idx
 
 
 # @final is safe with abi3: no other Cython module subclasses this type.
 # If you need to subclass it from another .pyx, remove @final — see engines.pyx for context.
 @final
 cdef class CythonizedBaseTrajSeq:
-    """Contiguous C buffer of BCLIBC_BaseTrajData points with fast append and interpolation.
+    """Contiguous C buffer of BCLIBCFFI_BaseTrajData points with fast append and interpolation.
 
-    Python-facing access lazily creates lightweight CythonizedBaseTrajData objects; internal
-        nogil helpers work directly on the C buffer for speed.
+    Python-facing access lazily creates lightweight CythonizedBaseTrajData objects; the sequence itself is owned by the
+        C library (a BCLIBCFFI_TrajSeq).
     """
     def __cinit__(self):
-        pass
+        cdef BCLIBCFFI_Error err
+        self._this = NULL
+        if BCLIBCFFI_traj_seq_create(&self._this, &err) != 0:
+            self._this = NULL
+            raise MemoryError(error_message(&err))
 
     def __dealloc__(self):
-        pass
+        BCLIBCFFI_traj_seq_destroy(self._this)  # NULL-safe
+        self._this = NULL
 
     def append(self, double time, double px, double py, double pz,
                double vx, double vy, double vz, double mach):
         """Append a new point to the sequence."""
-        self._this.append(
-            BCLIBC_BaseTrajData(time, px, py, pz, vx, vy, vz, mach)
-        )
+        cdef BCLIBCFFI_Error err
+        cdef BCLIBCFFI_BaseTrajData data
+        data.time = time
+        data.px = px
+        data.py = py
+        data.pz = pz
+        data.vx = vx
+        data.vy = vy
+        data.vz = vz
+        data.mach = mach
+        if BCLIBCFFI_traj_seq_append(self._this, &data, &err) != 0:
+            raise_std_error(&err)
 
     def reserve(self, int min_capacity):
         """Ensure capacity is at least min_capacity (no-op if already large enough)."""
@@ -53,26 +98,24 @@ cdef class CythonizedBaseTrajSeq:
 
     def __len__(self):
         """Number of points in the sequence."""
-        cdef Py_ssize_t length = self._this.get_length()
-        return <int>length
+        return BCLIBCFFI_traj_seq_length(self._this)
 
     def __getitem__(self, idx: int) -> CythonizedBaseTrajData:
         """Return CythonizedBaseTrajData for the given index.  Supports negative indices."""
         cdef Py_ssize_t _i = <Py_ssize_t>idx
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
-        cdef BCLIBC_Result[reference_wrapper[const BCLIBC_BaseTrajData]] item = self._this[_i]
-        if not item.has_value():
-            raise IndexError(item.error().what().decode("utf-8"))
-        out._this = item.value().get()
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_traj_seq_get(self._this, _index_to_c(_i), &out._this, &err) != 0:
+            raise_std_error(&err)
         return out
 
     def interpolate_at(self, Py_ssize_t idx, str key_attribute, double key_value):
         """Interpolate using points (idx-1, idx, idx+1) keyed by key_attribute at key_value."""
-        cdef BCLIBC_BaseTrajData_InterpKey key_kind = _attribute_to_key(key_attribute)
+        cdef int32_t key_kind = _attribute_to_key(key_attribute)
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
-        cdef BCLIBC_Result[monostate] res = self._this.interpolate_at(idx, key_kind, key_value, out._this)
-        if not res.has_value():
-            raise_std_error(res.error())
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_traj_seq_interpolate_at(self._this, _index_to_c(idx), key_kind, key_value, &out._this, &err) != 0:
+            raise_std_error(&err)
         return out
 
     def get_at(self, str key_attribute, double key_value, object start_from_time=None) -> CythonizedBaseTrajData:
@@ -82,22 +125,22 @@ cdef class CythonizedBaseTrajSeq:
         and proceeds forward or backward depending on local direction, mirroring
         trajectory_data.HitResult.get_at().
         """
-        cdef BCLIBC_BaseTrajData_InterpKey key_kind = _attribute_to_key(key_attribute)
+        cdef int32_t key_kind = _attribute_to_key(key_attribute)
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
         cdef double _start_from_time = 0.0
+        cdef BCLIBCFFI_Error err
         if start_from_time is not None:
             _start_from_time = <double>start_from_time
-        cdef BCLIBC_Result[monostate] res = self._this.get_at(key_kind, key_value, _start_from_time, out._this)
-        if not res.has_value():
-            raise_std_error(res.error())
+        if BCLIBCFFI_traj_seq_get_at(self._this, key_kind, key_value, _start_from_time, &out._this, &err) != 0:
+            raise_std_error(&err)
         return out
 
     def get_at_slant_height(self, double look_angle_rad, double value):
         """Get CythonizedBaseTrajData where value == slant_height === position.y*cos(a) - position.x*sin(a)."""
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
-        cdef BCLIBC_Result[monostate] res = self._this.get_at_slant_height(look_angle_rad, value, out._this)
-        if not res.has_value():
-            raise_std_error(res.error())
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_traj_seq_get_at_slant_height(self._this, look_angle_rad, value, &out._this, &err) != 0:
+            raise_std_error(&err)
         return out
 
 
@@ -186,13 +229,11 @@ cdef class CythonizedBaseTrajData:
     # Python-facing properties return Vector, not dict
     @property
     def position(self):
-        cdef BCLIBC_V3dT pos = self._this.position()
-        return v3d_to_vector(&pos)
+        return vector_from_xyz(self._this.px, self._this.py, self._this.pz)
 
     @property
     def velocity(self):
-        cdef BCLIBC_V3dT vel = self._this.velocity()
-        return v3d_to_vector(&vel)
+        return vector_from_xyz(self._this.vx, self._this.vy, self._this.vz)
 
     @staticmethod
     def interpolate(str key_attribute, double key_value,
@@ -219,19 +260,17 @@ cdef class CythonizedBaseTrajData:
             ZeroDivisionError: If the interpolation fails due to zero division.
                                (This will result if two of the points are identical).
         """
-        cdef BCLIBC_BaseTrajData_InterpKey key_kind = _attribute_to_key(key_attribute)
+        cdef int32_t key_kind = _attribute_to_key(key_attribute)
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
-        cdef BCLIBC_Result[monostate] res = BCLIBC_BaseTrajData.interpolate(
-            key_kind, key_value,
-            p0._this, p1._this, p2._this,
-            out._this
-        )
-        if not res.has_value():
-            raise ZeroDivisionError(res.error().what().decode("utf-8"))
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_base_traj_interpolate(key_kind, key_value, &p0._this, &p1._this, &p2._this, &out._this, &err) != 0:
+            if err.code == BCLIBCFFI_ERR_DOMAIN:
+                raise ZeroDivisionError(error_message(&err))
+            raise_std_error(&err)
         return out
 
 
-cdef object TrajectoryData_from_cpp(const BCLIBC_TrajectoryData& cpp_data):
+cdef object TrajectoryData_from_c(const BCLIBCFFI_TrajectoryData *cpp_data):
     cdef object pydata = TrajectoryData(
         time=cpp_data.time,
         distance=TrajectoryData._new_feet(cpp_data.distance_ft),
@@ -253,12 +292,11 @@ cdef object TrajectoryData_from_cpp(const BCLIBC_TrajectoryData& cpp_data):
     return pydata
 
 
-cdef list TrajectoryData_list_from_cpp(const vector[BCLIBC_TrajectoryData] &records):
+cdef list TrajectoryData_list_from_c(const BCLIBCFFI_TrajectoryData *rows, int32_t count):
     cdef list py_list = []
-    cdef size_t i
-    cdef size_t n = records.size()
+    cdef int32_t i
 
-    for i in range(n):
-        py_list.append(TrajectoryData_from_cpp(records[i]))
+    for i in range(count):
+        py_list.append(TrajectoryData_from_c(&rows[i]))
 
     return py_list

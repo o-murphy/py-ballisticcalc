@@ -40,8 +40,8 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
         Override this method to setup integrate_func and other fields.
 
         NOTE:
-            The BCLIBC_BaseEngine is built-in to CythonizedBaseIntegrationEngine,
-            so we are need no set it's fields to null
+            The bclibc engine handle is created by CythonizedBaseIntegrationEngine itself,
+            so there is nothing to set up here besides the integration method
         """
 
     def __dealloc__(self) -> None:
@@ -206,8 +206,8 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
         and returns the interpolated data point.
 
         This method initializes the trajectory using the provided shot information,
-        performs integration using the underlying C++ engine's 'integrate_at' function,
-        and handles the conversion of C++ results back to Python objects.
+        performs integration through the bclibc C ABI (`BCLIBCFFI_engine_integrate_raw_at`),
+        and handles the conversion of C results back to Python objects.
 
         Args:
             shot_info (object): Information required to initialize the trajectory

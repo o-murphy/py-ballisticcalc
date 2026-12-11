@@ -71,17 +71,17 @@ py-modules = ["py_ballisticcalc_exts"]
 [tool.setuptools.package-data]
 py_ballisticcalc_exts = [
     "py.typed",
-    "include/bclibc/*.hpp",
-    "src/*.cpp",
     "external/bclibc/include/bclibc/*.hpp",
     "external/bclibc/include/bclibc/ffi/*.h",
     "external/bclibc/src/*.cpp",
+    "external/bclibc/src/ffi/*.cpp",
+    "external/bclibc/src/ffi/*.hpp",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["py_ballisticcalc_exts*"]
-exclude = ["py_ballisticcalc_exts.include*", "py_ballisticcalc_exts.external*"]
+exclude = ["py_ballisticcalc_exts.external*"]
 
 [project.optional-dependencies]
 dev = [
@@ -159,8 +159,6 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "setup.py" },
     { file = "py_ballisticcalc_exts/**/*.{pyx,pxd,pyi,py}" },
-    { file = "py_ballisticcalc_exts/src/**/*.{cpp,hpp,h}" },
-    { file = "py_ballisticcalc_exts/include/**/*.{cpp,hpp,h}" },
     { file = "py_ballisticcalc_exts/external/**/*.{cpp,hpp,h}" },
     # build flags read by setup.py
     { env = "CYTHON_COVERAGE" },
