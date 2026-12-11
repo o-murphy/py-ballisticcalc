@@ -2,39 +2,66 @@
 """
 CythonizedBaseIntegrationEngine
 
-Presently ._integrate() returns dense data in a CythonizedBaseTrajSeq, then .integrate()
-    feeds it through the Python TrajectoryDataFilter to build List[TrajectoryData].
+The engine is a thin wrapper over the bclibc C ABI: it holds one BCLIBCFFI_Engine, and every operation sets the
+config and the shot of the engine from the Python objects (set_config, set_shot) and then calls the one function of
+the ABI that does the work. .integrate() asks the library for the records, copies them out of the engine's buffer
+and builds the List[TrajectoryData]; with dense_output the steps go into a CythonizedBaseTrajSeq.
 """
 
-from libcpp.vector cimport vector
-from py_ballisticcalc_exts.v3d cimport BCLIBC_V3dT
+from libc.math cimport NAN
+from libc.stdint cimport int32_t
+from libc.stdlib cimport malloc, realloc, free
+from libc.string cimport memcpy
+from cpython.long cimport PyLong_AsLong
+from py_ballisticcalc_exts._bcffi cimport (
+    BCLIBCFFI_BaseTrajData,
+    BCLIBCFFI_Config,
+    BCLIBCFFI_Error,
+    BCLIBCFFI_MaxRangeResult,
+    BCLIBCFFI_Shot,
+    BCLIBCFFI_StepStats,
+    BCLIBCFFI_TrajectoryData,
+    BCLIBCFFI_TrajSeq,
+    BCLIBCFFI_Wind,
+    BCLIBCFFI_ZeroPointResult,
+    BCLIBCFFI_TRAJ_FLAG_APEX,
+    BCLIBCFFI_TRAJ_FLAG_NONE,
+    BCLIBCFFI_TERM_TARGET_RANGE_REACHED,
+    BCLIBCFFI_TERM_MINIMUM_VELOCITY_REACHED,
+    BCLIBCFFI_TERM_MAXIMUM_DROP_REACHED,
+    BCLIBCFFI_TERM_MINIMUM_ALTITUDE_REACHED,
+    BCLIBCFFI_get_version,
+    BCLIBCFFI_engine_create,
+    BCLIBCFFI_engine_destroy,
+    BCLIBCFFI_engine_set_method,
+    BCLIBCFFI_engine_set_config,
+    BCLIBCFFI_engine_set_shot,
+    BCLIBCFFI_engine_set_tolerances,
+    BCLIBCFFI_engine_get_step_stats,
+    BCLIBCFFI_engine_trajectory_data_from_base,
+    BCLIBCFFI_engine_integrate,
+    BCLIBCFFI_engine_integrate_at,
+    BCLIBCFFI_engine_find_apex,
+    BCLIBCFFI_engine_find_max_range,
+    BCLIBCFFI_engine_zero_angle_with_fallback,
+    BCLIBCFFI_engine_find_zero_angle,
+    BCLIBCFFI_engine_zero_point_with_fallback,
+    BCLIBCFFI_engine_find_zero_point,
+)
 from py_ballisticcalc_exts.traj_data cimport (
     CythonizedBaseTrajData,
     CythonizedBaseTrajSeq,
-    BCLIBC_BaseTrajData,
-    BCLIBC_TrajectoryData,
-    BCLIBC_BaseTrajData_InterpKey,
-    BCLIBC_BaseTrajDataHandlerInterface,
-    TrajectoryData_from_cpp,
-    TrajectoryData_list_from_cpp,
-)
-from py_ballisticcalc_exts.base_types cimport (
-    # types and methods
-    BCLIBC_ShotProps,
-    BCLIBC_TrajFlag,
-    BCLIBC_V3dT,
-    BCLIBC_TerminationReason,
+    TrajectoryData_from_c,
+    TrajectoryData_list_from_c,
 )
 from py_ballisticcalc_exts.bind cimport (
-    # factory funcs
-    BCLIBC_Config_from_pyobject,
-    BCLIBC_ShotProps_from_pyobject,
     feet_from_c,
     rad_from_c,
     _attribute_to_key,
+    check_abi_version,
 )
 from py_ballisticcalc_exts.exceptions cimport raise_engine_error
-from py_ballisticcalc_exts.result cimport BCLIBC_Result, monostate, raise_std_error
+from py_ballisticcalc_exts.result cimport raise_std_error, error_message
 
 from py_ballisticcalc.shot import ShotProps
 from py_ballisticcalc.engines.base_engine import create_base_engine_config
@@ -47,17 +74,28 @@ __all__ = (
     'CythonizedBaseIntegrationEngine',
 )
 
+check_abi_version(BCLIBCFFI_get_version())
+
 
 cdef double _ALLOWED_ZERO_ERROR_FEET = _PyBaseIntegrationEngine.ALLOWED_ZERO_ERROR_FEET
 cdef double _APEX_IS_MAX_RANGE_RADIANS = _PyBaseIntegrationEngine.APEX_IS_MAX_RANGE_RADIANS
 
-cdef dict TERMINATION_REASON_MAP = {
-    BCLIBC_TerminationReason.NO_TERMINATE: "Unknown",
-    BCLIBC_TerminationReason.TARGET_RANGE_REACHED: None,
-    BCLIBC_TerminationReason.MINIMUM_VELOCITY_REACHED: RangeError.MinimumVelocityReached,
-    BCLIBC_TerminationReason.MAXIMUM_DROP_REACHED: RangeError.MaximumDropReached,
-    BCLIBC_TerminationReason.MINIMUM_ALTITUDE_REACHED: RangeError.MinimumAltitudeReached,
-}
+
+cdef object _range_error_for_reason(int32_t reason, list trajectory):
+    """The RangeError of a termination reason of a successful integration, or None when the range was reached.
+
+    TARGET_RANGE_REACHED is the normal end; 2, 3 and 4 are the three ways a trajectory stops short. NO_TERMINATE (0),
+    HANDLER_REQUESTED_STOP (5) and any other value are not returned by a successful integrate: an error, not a silent end.
+    """
+    if reason == BCLIBCFFI_TERM_TARGET_RANGE_REACHED:
+        return None
+    if reason == BCLIBCFFI_TERM_MINIMUM_VELOCITY_REACHED:
+        return RangeError(RangeError.MinimumVelocityReached, trajectory)
+    if reason == BCLIBCFFI_TERM_MAXIMUM_DROP_REACHED:
+        return RangeError(RangeError.MaximumDropReached, trajectory)
+    if reason == BCLIBCFFI_TERM_MINIMUM_ALTITUDE_REACHED:
+        return RangeError(RangeError.MinimumAltitudeReached, trajectory)
+    raise RuntimeError(f"Unexpected termination reason {reason} of a successful integration")
 
 
 cdef class CythonizedBaseIntegrationEngine:
@@ -84,18 +122,31 @@ cdef class CythonizedBaseIntegrationEngine:
 
     def __cinit__(self, object config):
         """
-        C/C++-level initializer for the engine.
-        Override this method to setup integrate_func and other fields.
+        C-level initializer for the engine.
+        Creates the engine of the C ABI; the subclasses set the integration method.
 
         NOTE:
-            The BCLIBC_BaseEngine is built-in to CythonizedBaseIntegrationEngine,
-            so we are need no set it's fields to null
+            The engine of the C ABI is created here and destroyed in __dealloc__.
         """
+        cdef BCLIBCFFI_Error err
         self._DEFAULT_TIME_STEP = 1.0
+        self._this = NULL
+        self._mach_buf = NULL
+        self._cd_buf = NULL
+        self._wind_buf = NULL
+        self._drag_cap = 0
+        self._wind_cap = 0
+        if BCLIBCFFI_engine_create(&self._this, &err) != 0:
+            self._this = NULL
+            raise MemoryError(error_message(&err))
 
     def __dealloc__(CythonizedBaseIntegrationEngine self):
         """Frees any allocated resources."""
-        pass
+        BCLIBCFFI_engine_destroy(self._this)  # NULL-safe
+        self._this = NULL
+        free(self._mach_buf)
+        free(self._cd_buf)
+        free(self._wind_buf)
 
     @property
     def DEFAULT_TIME_STEP(CythonizedBaseIntegrationEngine self):
@@ -113,11 +164,40 @@ cdef class CythonizedBaseIntegrationEngine:
         Returns:
             int: The number of integration steps.
         """
-        return self._this.integration_step_count
+        cdef BCLIBCFFI_StepStats stats
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_engine_get_step_stats(self._this, &stats, &err) != 0:
+            raise_std_error(&err)
+        return stats.integration_step_count
 
     cdef double get_calc_step(CythonizedBaseIntegrationEngine self):
         """Gets the calculation step size in feet."""
-        return self.DEFAULT_TIME_STEP * self._this.config.cStepMultiplier
+        return self.DEFAULT_TIME_STEP * self._cfg.cStepMultiplier
+
+    cdef int _set_method(CythonizedBaseIntegrationEngine self, int32_t method) except -1:
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_engine_set_method(self._this, method, &err) != 0:
+            raise_std_error(&err)
+        return 0
+
+    cdef int _set_tolerances(CythonizedBaseIntegrationEngine self, double rtol, double atol) except -1:
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_engine_set_tolerances(self._this, rtol, atol, &err) != 0:
+            raise_std_error(&err)
+        return 0
+
+    cdef int _get_step_stats(
+        CythonizedBaseIntegrationEngine self,
+        int32_t *accepted,
+        int32_t *rejected,
+    ) except -1:
+        cdef BCLIBCFFI_StepStats stats
+        cdef BCLIBCFFI_Error err
+        if BCLIBCFFI_engine_get_step_stats(self._this, &stats, &err) != 0:
+            raise_std_error(&err)
+        accepted[0] = stats.accepted
+        rejected[0] = stats.rejected
+        return 0
 
     def find_max_range(self, object shot_info, tuple angle_bracket_deg = (0, 90)):
         """
@@ -132,11 +212,17 @@ cdef class CythonizedBaseIntegrationEngine:
         Returns:
             Tuple[Distance, Angular]: The maximum slant range and the launch angle to reach it.
         """
-        cdef BCLIBC_MaxRangeResult res = self._find_max_range(
-            shot_info,
-            angle_bracket_deg[0],
-            angle_bracket_deg[1]
-        )
+        cdef double low_angle_deg = angle_bracket_deg[0]
+        cdef double high_angle_deg = angle_bracket_deg[1]
+        cdef BCLIBCFFI_MaxRangeResult res
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
+        self._init_trajectory(shot_info)
+        with nogil:
+            status = BCLIBCFFI_engine_find_max_range(
+                self._this, low_angle_deg, high_angle_deg, _APEX_IS_MAX_RANGE_RADIANS, &res, &err)
+        if status != 0:
+            raise_engine_error(&err)
         return feet_from_c(res.max_range_ft), rad_from_c(res.angle_at_max_rad)
 
     def find_zero_angle(self, object shot_info, object distance, bint lofted = False):
@@ -152,8 +238,17 @@ cdef class CythonizedBaseIntegrationEngine:
         Returns:
             Angular: The required barrel elevation angle.
         """
-        cdef double zero_angle = self._find_zero_angle(shot_info, distance._feet, lofted)
-        return rad_from_c(zero_angle)
+        cdef double feet = distance._feet
+        cdef double angle_out = 0.0
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
+        self._init_trajectory(shot_info)
+        with nogil:
+            status = BCLIBCFFI_engine_find_zero_angle(
+                self._this, feet, lofted, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET, &angle_out, &err)
+        if status != 0:
+            raise_engine_error(&err)
+        return rad_from_c(angle_out)
 
     def find_zero_point(self, object shot_info, object distance, bint lofted = False):
         """Find a zero trajectory and return its solved angle and terminal point.
@@ -175,18 +270,19 @@ cdef class CythonizedBaseIntegrationEngine:
             SolverRuntimeError: If a zero-angle fast path did not integrate a
                 trajectory and therefore has no trajectory point to return.
         """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_ZeroPointResult result
+        cdef BCLIBCFFI_ZeroPointResult result
         cdef double feet = distance._feet
-        cdef BCLIBC_Result[BCLIBC_ZeroPointResult] res
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
+        self._init_trajectory(shot_info)
         with nogil:
-            res = self._this.find_zero_point(feet, lofted, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        result = res.value()
+            status = BCLIBCFFI_engine_find_zero_point(
+                self._this, feet, lofted, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET, &result, &err)
+        if status != 0:
+            raise_engine_error(&err)
         if not result.has_point:
             raise SolverRuntimeError("Zero-angle fast path did not evaluate a trajectory point")
-        return rad_from_c(result.angle_rad), TrajectoryData_from_cpp(result.point)
+        return rad_from_c(result.angle_rad), TrajectoryData_from_c(&result.point)
 
     def find_apex(self, object shot_info) -> TrajectoryData:
         """
@@ -199,8 +295,18 @@ cdef class CythonizedBaseIntegrationEngine:
         Returns:
             TrajectoryData: The trajectory data at the apex.
         """
-        cdef BCLIBC_TrajectoryData apex = self._find_apex(shot_info)
-        return TrajectoryData_from_cpp(apex)
+        cdef BCLIBCFFI_BaseTrajData apex
+        cdef BCLIBCFFI_TrajectoryData full_data
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
+        self._init_trajectory(shot_info)
+        with nogil:
+            status = BCLIBCFFI_engine_find_apex(self._this, &apex, &err)
+        if status != 0:
+            raise_engine_error(&err)
+        if BCLIBCFFI_engine_trajectory_data_from_base(self._this, &apex, BCLIBCFFI_TRAJ_FLAG_APEX, &full_data, &err) != 0:
+            raise_std_error(&err)
+        return TrajectoryData_from_c(&full_data)
 
     def zero_angle(
         CythonizedBaseIntegrationEngine self,
@@ -218,16 +324,16 @@ cdef class CythonizedBaseIntegrationEngine:
         Returns:
             Angular: Barrel elevation to hit height zero at zero distance along sight line
         """
+        cdef double feet = distance._feet
+        cdef double result = 0.0
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
         self._init_trajectory(shot_info)
-        cdef:
-            double result
-            double feet = distance._feet
-            BCLIBC_Result[double] res
         with nogil:
-            res = self._this.zero_angle_with_fallback(feet, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        result = res.value()
+            status = BCLIBCFFI_engine_zero_angle_with_fallback(
+                self._this, feet, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET, &result, &err)
+        if status != 0:
+            raise_engine_error(&err)
         return rad_from_c(result)
 
     def zero_point(self, object shot_info, object distance):
@@ -250,18 +356,19 @@ cdef class CythonizedBaseIntegrationEngine:
             SolverRuntimeError: If a zero-angle fast path did not integrate a
                 trajectory and therefore has no trajectory point to return.
         """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_ZeroPointResult result
+        cdef BCLIBCFFI_ZeroPointResult result
         cdef double feet = distance._feet
-        cdef BCLIBC_Result[BCLIBC_ZeroPointResult] res
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
+        self._init_trajectory(shot_info)
         with nogil:
-            res = self._this.zero_point_with_fallback(feet, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        result = res.value()
+            status = BCLIBCFFI_engine_zero_point_with_fallback(
+                self._this, feet, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET, &result, &err)
+        if status != 0:
+            raise_engine_error(&err)
         if not result.has_point:
             raise SolverRuntimeError("Zero-angle fast path did not evaluate a trajectory point")
-        return rad_from_c(result.angle_rad), TrajectoryData_from_cpp(result.point)
+        return rad_from_c(result.angle_rad), TrajectoryData_from_c(&result.point)
 
     def integrate(
         CythonizedBaseIntegrationEngine self,
@@ -296,38 +403,53 @@ cdef class CythonizedBaseIntegrationEngine:
             object props
             object termination_reason = None
             list[object] trajectory = None
-            BCLIBC_TerminationReason reason
             double range_limit_ft = max_range._feet
             double range_step_ft = dist_step._feet if dist_step is not None else range_limit_ft
-            vector[BCLIBC_TrajectoryData] filtered_records
-            CythonizedBaseTrajSeq dense_trajectory
-            BCLIBC_Result[monostate] res
+            CythonizedBaseTrajSeq dense_trajectory = None
+            BCLIBCFFI_TrajSeq *dense_ptr = NULL
+            const BCLIBCFFI_TrajectoryData *records = NULL
+            BCLIBCFFI_TrajectoryData *rows = NULL  # our copy of the records: the engine's buffer is valid until its next integrate
+            int32_t count = 0
+            int32_t reason = 0
+            int32_t status
+            BCLIBCFFI_Error err
 
         if dense_output:
             dense_trajectory = CythonizedBaseTrajSeq()
+            dense_ptr = dense_trajectory._this
 
         self._init_trajectory(shot_info)
 
         with nogil:
-            res = self._this.integrate_filtered(
+            status = BCLIBCFFI_engine_integrate(
+                self._this,
                 range_limit_ft,
                 range_step_ft,
                 time_step,
-                <BCLIBC_TrajFlag>filter_flags,
-                filtered_records,
-                reason,
-                &dense_trajectory._this if dense_output else NULL,
+                filter_flags,
+                dense_ptr,
+                &records,
+                &count,
+                &reason,
+                &err,
             )
-        if not res.has_value():
-            raise_engine_error(res.error())
+            if status == 0 and count > 0:
+                # The rows live in the engine until its next integrate (or its destruction). Copy them before anything
+                # that can run Python code or another thread's call on this engine.
+                rows = <BCLIBCFFI_TrajectoryData *>malloc(<size_t>count * sizeof(BCLIBCFFI_TrajectoryData))
+                if rows != NULL:
+                    memcpy(rows, records, <size_t>count * sizeof(BCLIBCFFI_TrajectoryData))
+        if status != 0:
+            raise_engine_error(&err)
+        if count > 0 and rows == NULL:
+            raise MemoryError()
 
-        trajectory = TrajectoryData_list_from_cpp(filtered_records)
+        try:
+            trajectory = TrajectoryData_list_from_c(rows, count)
+        finally:
+            free(rows)
 
-        # Extract termination_reason from the result
-        termination_reason = TERMINATION_REASON_MAP.get(reason)
-
-        if termination_reason is not None:
-            termination_reason = RangeError(termination_reason, trajectory)
+        termination_reason = _range_error_for_reason(reason, trajectory)
 
         props = ShotProps.from_shot(shot_info)
         props.filter_flags = filter_flags
@@ -336,7 +458,7 @@ cdef class CythonizedBaseIntegrationEngine:
             props,
             trajectory,
             dense_trajectory if dense_output else None,
-            filter_flags != BCLIBC_TrajFlag.BCLIBC_TRAJ_FLAG_NONE,
+            filter_flags != BCLIBCFFI_TRAJ_FLAG_NONE,
             termination_reason
         )
 
@@ -351,8 +473,8 @@ cdef class CythonizedBaseIntegrationEngine:
         and returns the interpolated data point.
 
         This method initializes the trajectory using the provided shot information,
-        performs integration using the underlying C++ engine's 'integrate_at' function,
-        and handles the conversion of C++ results back to Python objects.
+        performs integration using the engine's 'integrate_at' operation of the C ABI,
+        and handles the conversion of the C results back to Python objects.
 
         Args:
             shot_info (object): Information required to initialize the trajectory
@@ -369,258 +491,132 @@ cdef class CythonizedBaseIntegrationEngine:
                 - TrajectoryData: The fully processed trajectory data point.
 
         Raises:
-            InterceptionError: If the underlying C++ integration fails to find
+            InterceptionError: If the underlying integration fails to find
                 the target point (e.g., due to insufficient range or data issues).
             SolverRuntimeError: If some other internal error occured
         """
-        cdef BCLIBC_BaseTrajData_InterpKey key = _attribute_to_key(key_attribute)
+        cdef int32_t key = _attribute_to_key(key_attribute)
         cdef CythonizedBaseTrajData raw_data = CythonizedBaseTrajData()
-        cdef BCLIBC_TrajectoryData full_data
-        cdef object py_full_data
+        cdef BCLIBCFFI_TrajectoryData full_data
+        cdef BCLIBCFFI_Error err
+        cdef int32_t status
 
-        self._integrate_raw_at(shot_info, key, target_value, raw_data._this, full_data)
-
-        py_full_data = TrajectoryData_from_cpp(full_data)
-        return raw_data, py_full_data
-
-    cdef inline double _error_at_distance(
-        CythonizedBaseIntegrationEngine self,
-        double angle_rad,
-        double target_x_ft,
-        double target_y_ft
-    ):
-        """
-        Target miss (feet) for given launch angle using CythonizedBaseTrajSeq.
-        Attempts to avoid Python exceptions in the hot path by pre-checking reach.
-
-        Args:
-            angle_rad (double): Launch angle in radians.
-            target_x_ft (double): Target X coordinate in feet.
-            target_y_ft (double): Target Y coordinate in feet.
-
-        Returns:
-            double: The miss distance in feet (positive if overshot, negative if undershot).
-        """
-        cdef double value_out
-        cdef BCLIBC_Result[double] res
+        self._init_trajectory(shot_info)
         with nogil:
-            res = self._this.error_at_distance(angle_rad, target_x_ft, target_y_ft)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        value_out = res.value()
-        return value_out
+            status = BCLIBCFFI_engine_integrate_at(self._this, key, target_value, &raw_data._this, &full_data, &err)
+        if status != 0:
+            raise_engine_error(&err)
 
-    cdef BCLIBC_ShotProps* _init_trajectory(
+        return raw_data, TrajectoryData_from_c(&full_data)
+
+    cdef int _init_trajectory(
         CythonizedBaseIntegrationEngine self,
         object shot_info
-    ):
+    ) except -1:
         """
-        Converts Shot properties into floats dimensioned in internal units.
+        Sends the engine's config and the shot to the engine (set_config, set_shot).
+
+        The config is read from the Python object on every call, so a change made on an existing instance is seen. The shot
+        is converted into floats in internal units here, from the Python objects; the library builds the drag curve, the
+        wind sock and the rest of its shot from them, and keeps nothing of the arrays after set_shot returns.
 
         Args:
             shot_info (Shot): Information about the shot.
-
-        Returns:
-            BCLIBC_ShotProps*: Pointer to the initialized shot properties.
         """
+        cdef BCLIBCFFI_Error err
+        cdef BCLIBCFFI_Shot shot
+        cdef object ammo, dm, atmo, weapon, winds_py, velocity_obj, w
+        cdef list table_data
+        cdef int32_t n_drag, n_winds, i
+        cdef object config = self._config
+        cdef long max_iterations
 
         # hack to reload config if it was changed explicit on existed instance
-        self._this.config = BCLIBC_Config_from_pyobject(self._config)
-        self._this.gravity_vector = BCLIBC_V3dT(.0, self._this.config.cGravityConstant, .0)
+        self._cfg.cStepMultiplier = config.cStepMultiplier
+        self._cfg.cZeroFindingAccuracy = config.cZeroFindingAccuracy
+        self._cfg.cMinimumVelocity = config.cMinimumVelocity
+        self._cfg.cMaximumDrop = config.cMaximumDrop
+        max_iterations = PyLong_AsLong(config.cMaxIterations)  # a float raises TypeError here, as it always did
+        self._cfg.cMaxIterations = <int32_t>max_iterations
+        self._cfg.reserved = 0
+        self._cfg.cGravityConstant = config.cGravityConstant
+        self._cfg.cMinimumAltitude = config.cMinimumAltitude
+        if BCLIBCFFI_engine_set_config(self._this, &self._cfg, &err) != 0:
+            raise_std_error(&err)
 
-        self._table_data = shot_info.ammo.dm.drag_table
-        # Build C shot struct with robust cleanup on any error that follows
+        # Cache Python object intermediates: Cython may omit DECREF for temporaries in chained attribute expressions
+        # (e.g. shot_info.ammo.dm.BC), leaking the intermediate objects on exception paths.
+        ammo = shot_info.ammo
+        dm = ammo.dm
+        atmo = shot_info.atmo
+        weapon = shot_info.weapon
+        # Shot.winds returns tuple(self._winds) -- a new tuple on every access. Cache once so len() and the loop see the same
+        # snapshot (under freethreading a concurrent mutation between two accesses would make wind_count disagree with the
+        # array that is filled).
+        winds_py = shot_info.winds
+        velocity_obj = ammo.get_velocity_for_temp(atmo.powder_temp)
 
-        self._this.shot = BCLIBC_ShotProps_from_pyobject(shot_info, self.get_calc_step())
+        table_data = dm.drag_table
+        n_drag = <int32_t>len(table_data)
+        n_winds = <int32_t>len(winds_py)
+        self._reserve(n_drag, n_winds)
+        for i in range(n_drag):
+            self._mach_buf[i] = table_data[i].Mach
+            self._cd_buf[i] = table_data[i].CD
+        i = 0
+        for w in winds_py:
+            self._wind_buf[i].velocity_fps = <double>w.velocity._fps
+            self._wind_buf[i].direction_from_rad = <double>w.direction_from._rad
+            self._wind_buf[i].until_distance_ft = <double>w.until_distance._feet
+            self._wind_buf[i].max_distance_ft = <double>w.MAX_DISTANCE_FEET
+            i += 1
 
-        return &self._this.shot
+        # Fill BCLIBCFFI_Shot: pure field mapping, no conversion logic here
+        shot.bc = dm.BC
+        shot.weight_grain = dm.weight._grain
+        shot.diameter_inch = dm.diameter._inch
+        shot.length_inch = dm.length._inch
+        shot.muzzle_velocity_fps = velocity_obj._fps
+        shot.sight_height_ft = weapon.sight_height._feet
+        shot.twist_inch = weapon.twist._inch
+        shot.temp_c = atmo._t0
+        shot.pressure_hpa = atmo._p0
+        shot.altitude_ft = atmo._a0
+        shot.humidity = atmo.humidity
+        shot.look_angle_rad = shot_info.look_angle._rad
+        shot.barrel_elevation_rad = shot_info.barrel_elevation._rad
+        shot.barrel_azimuth_rad = shot_info.barrel_azimuth._rad
+        shot.cant_angle_rad = shot_info.cant_angle._rad
+        shot.latitude_deg = NAN if shot_info.latitude is None else <double>shot_info.latitude
+        shot.azimuth_deg = NAN if shot_info.azimuth is None else <double>shot_info.azimuth
+        shot.calc_step = self.get_calc_step()
+        shot.drag_table_size = n_drag
+        shot.wind_count = n_winds
+        shot.mach_data = self._mach_buf
+        shot.cd_data = self._cd_buf
+        shot.winds = self._wind_buf if n_winds > 0 else NULL
 
-    cdef void _init_zero_calculation(
-        CythonizedBaseIntegrationEngine self,
-        double distance,
-        BCLIBC_ZeroInitialData &out,
-    ):
-        """
-        Initializes the zero calculation for the given shot and distance.
-        Handles edge cases.
+        if BCLIBCFFI_engine_set_shot(self._this, &shot, &err) != 0:
+            raise_std_error(&err)
+        return 0
 
-        Args:
-            distance (double): The distance to the target in feet.
-
-        Returns:
-            tuple: (status, look_angle_rad, slant_range_ft, target_x_ft, target_y_ft, start_height_ft)
-            where status is: 0 = CONTINUE, 1 = DONE (early return with look_angle_rad)
-        """
-        cdef BCLIBC_Result[monostate] res
-        with nogil:
-            res = self._this.init_zero_calculation(distance, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET, out)
-        if not res.has_value():
-            raise_engine_error(res.error())
-
-    cdef double _find_zero_angle(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-        double distance,
-        bint lofted
-    ):
-        """
-        Find zero angle using Ridder's method for guaranteed convergence.
-
-        Args:
-            distance (double): The distance to the target in feet.
-            lofted (bint): Whether the shot is lofted.
-
-        Returns:
-            double: The calculated zero angle in radians.
-        """
-        self._init_trajectory(shot_info)
-        cdef double angle_out
-        cdef BCLIBC_Result[double] res
-        with nogil:
-            res = self._this.find_zero_angle(distance, lofted, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        angle_out = res.value()
-        return angle_out
-
-    cdef BCLIBC_MaxRangeResult _find_max_range(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-        double low_angle_deg,
-        double high_angle_deg,
-    ):
-        """
-        Internal function to find the maximum slant range via golden-section search.
-
-        Args:
-            props (ShotProps): The shot information: gun, ammo, environment, look_angle.
-            angle_bracket_deg (Tuple[float, float], optional):
-                The angle bracket in degrees to search for max range. Defaults to (0, 90).
-
-        Returns:
-            Tuple[Distance, Angular]: The maximum slant range and the launch angle to reach it.
-        """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_MaxRangeResult range_out
-        cdef BCLIBC_Result[BCLIBC_MaxRangeResult] res
-        with nogil:
-            res = self._this.find_max_range(low_angle_deg, high_angle_deg, _APEX_IS_MAX_RANGE_RADIANS)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        range_out = res.value()
-        return range_out
-
-    cdef BCLIBC_TrajectoryData _find_apex(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-    ):
-        """
-        Internal implementation to find the apex of the trajectory.
-
-        Returns:
-            BCLIBC_TrajectoryData: The trajectory data at the apex.
-        """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_BaseTrajData apex = BCLIBC_BaseTrajData()
-        cdef BCLIBC_TrajectoryData full_data
-        cdef BCLIBC_Result[monostate] res
-        with nogil:
-            res = self._this.find_apex(apex)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        cdef BCLIBC_Result[BCLIBC_TrajectoryData] full_result = BCLIBC_TrajectoryData.from_base(
-            self._this.shot, apex, BCLIBC_TrajFlag.BCLIBC_TRAJ_FLAG_APEX
-        )
-        if not full_result.has_value():
-            raise_std_error(full_result.error())
-        full_data = full_result.value()
-        return full_data
-
-    cdef double _zero_angle(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-        double distance
-    ):
-        """
-        Iterative algorithm to find barrel elevation needed for a particular zero
-
-        Args:
-            props (BCLIBC_ShotProps): Shot parameters
-            distance (double): Sight distance to zero (i.e., along Shot.look_angle), units=feet,
-                                 a.k.a. slant range to target.
-
-        Returns:
-            Angular: Barrel elevation to hit height zero at zero distance along sight line
-        """
-        self._init_trajectory(shot_info)
-        cdef double angle_out
-        cdef BCLIBC_Result[double] res
-        with nogil:
-            res = self._this.zero_angle(distance, _APEX_IS_MAX_RANGE_RADIANS, _ALLOWED_ZERO_ERROR_FEET)
-        if not res.has_value():
-            raise_engine_error(res.error())
-        angle_out = res.value()
-        return angle_out
-
-    cdef void _integrate_raw_at(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-        BCLIBC_BaseTrajData_InterpKey key,
-        double target_value,
-        BCLIBC_BaseTrajData &raw_data,
-        BCLIBC_TrajectoryData &full_data
-    ):
-        """
-        Internal C-level method to initialize the trajectory and call the
-        C++ engine's integrate_at function.
-
-        This method handles the low-level data passing and error wrapping.
-
-        Args:
-            shot_info (object): Trajectory initialization data.
-            key (BCLIBC_BaseTrajData_InterpKey): The C++ enumeration key defining
-                the attribute for interpolation.
-            target_value (double): The target value for the interpolation key.
-            raw_data (BCLIBC_BaseTrajData&): Reference to the C++ structure to
-                store the raw interpolated data.
-            full_data (BCLIBC_TrajectoryData&): Reference to the C++ structure
-                to store the full processed data.
-
-        Raises:
-            InterceptionError: If the underlying C++ integration fails to find
-                the target point (e.g., due to insufficient range or data issues).
-            SolverRuntimeError: If some other internal error occured
-        """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_Result[monostate] res
-        with nogil:
-            res = self._this.integrate_at(key, target_value, raw_data, full_data)
-        if not res.has_value():
-            raise_engine_error(res.error())
-
-    cdef void _integrate(
-        CythonizedBaseIntegrationEngine self,
-        object shot_info,
-        double range_limit_ft,
-        BCLIBC_BaseTrajDataHandlerInterface &handler,
-        BCLIBC_TerminationReason &reason,
-    ):
-        """
-        Internal method to perform trajectory integration.
-
-        Args:
-            range_limit_ft (double): Maximum range limit in feet.
-            range_step_ft (double): Range step in feet.
-            filter_flags (BCLIBC_TrajFlag): Flags to filter trajectory data.
-
-        Returns:
-            tuple: (CythonizedBaseTrajSeq, str or None)
-                CythonizedBaseTrajSeq: The trajectory sequence.
-                BCLIBC_TerminationReason: Termination reason if applicable.
-        """
-        self._init_trajectory(shot_info)
-        cdef BCLIBC_Result[monostate] res
-        with nogil:
-            res = self._this.integrate(range_limit_ft, handler, reason)
-        if not res.has_value():
-            raise_engine_error(res.error())
+    cdef int _reserve(CythonizedBaseIntegrationEngine self, int32_t n_drag, int32_t n_winds) except -1:
+        """Makes the drag table and wind arrays at least this long. They are reused from call to call."""
+        cdef void *grown
+        if n_drag > self._drag_cap:
+            grown = realloc(self._mach_buf, <size_t>n_drag * sizeof(double))
+            if grown == NULL:
+                raise MemoryError()
+            self._mach_buf = <double *>grown
+            grown = realloc(self._cd_buf, <size_t>n_drag * sizeof(double))
+            if grown == NULL:
+                raise MemoryError()
+            self._cd_buf = <double *>grown
+            self._drag_cap = n_drag
+        if n_winds > self._wind_cap:
+            grown = realloc(self._wind_buf, <size_t>n_winds * sizeof(BCLIBCFFI_Wind))
+            if grown == NULL:
+                raise MemoryError()
+            self._wind_buf = <BCLIBCFFI_Wind *>grown
+            self._wind_cap = n_winds
+        return 0

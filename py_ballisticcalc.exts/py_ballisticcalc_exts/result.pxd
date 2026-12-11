@@ -1,51 +1,32 @@
-# Cython view of bclibc's noexcept error path (include/bclibc/result.hpp, exceptions.hpp).
+# The error path of the bclibc C ABI as the extension sees it (include/bclibc/ffi/bclibc_ffi.h).
 #
-# bclibc never throws: a fallible function returns BCLIBC_Result[T], checked with has_value().
-# BCLIBC_Error is one tagged sum of the payload structs; Cython only needs its kind(), what()
-# and the payload[P]() accessor (a pointer, nullptr for any other alternative), so the
-# std::variant inside it never shows up here. The payload structs are declared in exceptions.pxd
-# (they carry trajectory types), the Python exceptions raised from them in raise_engine_error().
-
-cdef extern from "<variant>" namespace "std" nogil:
-    cdef cppclass monostate:
-        pass
-
-
-cdef extern from "bclibc/exceptions.hpp" namespace "bclibc" nogil:
-    cdef enum class BCLIBC_ErrorKind "bclibc::BCLIBC_Error::Kind":
-        Logic
-        Domain
-        Runtime
-        OutOfRange
-        InvalidArgument
-        SolverZeroFinding
-        SolverOutOfRange
-        SolverInterception
-        SolverRuntime
-
-    cdef cppclass BCLIBC_Error:
-        BCLIBC_ErrorKind kind() noexcept const
-        const char *what() noexcept const
-        const P *payload[P]() noexcept const
-
-    # The C++ template has a second parameter, the error type, that defaults to BCLIBC_Error.
-    cdef cppclass BCLIBC_Result[T]:
-        BCLIBC_Result() noexcept
-        bint has_value() noexcept const
-        T &value() noexcept
-        const BCLIBC_Error &error() noexcept const
+# Every fallible function returns an int32_t status and fills a BCLIBCFFI_Error. This module maps a status of the functions
+# that are not engine operations (the sequence, the interpolation and the shot set-up) to a Python exception; the engine
+# operations go through raise_engine_error() (exceptions.pxd), which also knows the solver payloads. The table is the one
+# of docs/abi_v3/plan.md (2.1): DOMAIN and INVALID_ARGUMENT are ValueError, OUT_OF_BOUNDS is IndexError, everything else
+# (LOGIC, RUNTIME, the reserved 5 and any status a newer minor version adds) is RuntimeError.
+from libc.string cimport strlen
+from cpython.unicode cimport PyUnicode_DecodeUTF8
+from py_ballisticcalc_exts._bcffi cimport (
+    BCLIBCFFI_Error,
+    BCLIBCFFI_ERR_DOMAIN,
+    BCLIBCFFI_ERR_INVALID_ARGUMENT,
+    BCLIBCFFI_ERR_OUT_OF_BOUNDS,
+)
 
 
-cdef inline void raise_std_error(const BCLIBC_Error &err):
-    """Raises what Cython's default `except +` made of the std exception this error replaces.
+cdef inline str error_message(const BCLIBCFFI_Error *err):
+    """The core's what() text of the error, verbatim (ASCII)."""
+    cdef const char *text = <const char *>err.message
+    return PyUnicode_DecodeUTF8(text, strlen(text), "replace")
 
-    domain_error/invalid_argument -> ValueError, out_of_range -> IndexError, anything else ->
-    RuntimeError, so a call that used to be declared plain `except +` keeps its Python type.
-    """
-    cdef BCLIBC_ErrorKind kind = err.kind()
-    cdef str message = err.what().decode("utf-8")
-    if kind == BCLIBC_ErrorKind.Domain or kind == BCLIBC_ErrorKind.InvalidArgument:
+
+cdef inline void raise_std_error(const BCLIBCFFI_Error *err):
+    """Raises the exception of a failed sequence, interpolation or set-up call, with the core's text unchanged."""
+    cdef int code = err.code
+    cdef str message = error_message(err)
+    if code == BCLIBCFFI_ERR_DOMAIN or code == BCLIBCFFI_ERR_INVALID_ARGUMENT:
         raise ValueError(message)
-    if kind == BCLIBC_ErrorKind.OutOfRange:
+    if code == BCLIBCFFI_ERR_OUT_OF_BOUNDS:
         raise IndexError(message)
     raise RuntimeError(message)
