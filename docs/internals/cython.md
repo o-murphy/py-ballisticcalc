@@ -52,7 +52,7 @@ It explains naming, error handling, Global Interpreter Lock (GIL) usage, and why
 - Interpolation (nogil core):
 ```python
 cdef enum InterpKey: KEY_TIME, KEY_MACH, KEY_POS_X, ...
-cdef BCLIBC_BaseTrajData* _interpolate_nogil(self, Py_ssize_t idx, InterpKey key_kind, double key_value) nogil
+cdef int _interpolate_nogil(self, Py_ssize_t idx, InterpKey key_kind, double key_value, BCLIBCFFI_BaseTrajData* out) nogil
 
 def interpolate_at(self, idx, key_attribute, key_value):
     # map key_attribute -> InterpKey
@@ -218,8 +218,8 @@ import time — raises `TypeError: type '...' is not an acceptable base type`.
 
 `CythonizedRK4IntegrationEngine`, `CythonizedEulerIntegrationEngine` and
 `CythonizedVelocityVerletIntegrationEngine` (all in `engines.pyx`) intentionally omit `@final`:
-the RK4 engine is subclassed by `CythonEngineTestHarness` in `_test_engine.pyx`, and the other two
-are kept consistent as they may also be subclassed in the future.
+the three are kept open so that they may be subclassed (the test harness that subclassed the RK4 engine is gone: the exts now wrap the
+bclibc C ABI and the tests use the public engine API).
 All other `cdef class` types in this package keep `@final` and are safe.
 
 ### Free-threaded Python (`Py_GIL_DISABLED`)

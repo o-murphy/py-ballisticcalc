@@ -19,6 +19,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `integrate_raw_at(shot_info, key_attribute, target_value)` (see the **Breaking** note under Changed).
 
 ### Changed
+- **The cythonized engines are a thin wrapper over the bclibc C ABI v3 (`py_ballisticcalc.exts`).** `CythonizedBaseIntegrationEngine`, the
+  six engine classes and `CythonizedBaseTrajSeq` hold opaque `BCLIBCFFI_Engine *` / `BCLIBCFFI_TrajSeq *` handles and bind only the public
+  header `bclibc/ffi/bclibc_ffi.h` (`_bcffi.pxd` is generated from it by `py_ballisticcalc.exts/regenerate_bindings.py`, checked by
+  `tests/test_bindings.py`); the C++ `.pxd` bindings (`std_functional`, `interp`, `v3d`, `base_types`), `include/` and `src/py_bind.cpp` are
+  deleted. The Python-visible API, the exceptions and the numbers are unchanged: the 6 `cython+*` engines produce bit-identical results to
+  the previous build for `cant == 0` (golden dumps of every call kind, the integration step counts and the spec suite). Details of the
+  contract: every engine call sets the config and the shot (`set_config` + `set_shot`) first; a search operation overwrites the engine's
+  aim, as before; a `has_point == 0` zero result raises `SolverRuntimeError`; an unknown or reserved status raises `RuntimeError`;
+  `check_abi_version` runs at import and refuses a library of another major version (a non-numeric `get_version`, such as a development
+  build before the first `v3.0.0` tag, is accepted). The extension modules that call the ABI compile the bclibc core and
+  `src/ffi/bclibc_ffi.cpp` into themselves, so each `.so` stays self-contained; the wheels build through the same `setup.py`, and the gcc/clang
+  flags gain `-ffp-contract=off` (as bclibc's own CMake build) so that no fused multiply-add changes the last bit.
+- `py_ballisticcalc_exts._test_engine` (`CythonEngineTestHarness`) is removed and `_test_helpers` shrinks to `make_base_traj_data`; the drag,
+  atmosphere, spin-drift and energy parity tests (`py_ballisticcalc.exts/tests/test_python_parity.py`) and the stress tests are written on
+  the public engine API (per-Mach C_d and density assertions live in the bclibc C++ tests).
 - **Breaking:** `EngineProtocol` now has eight methods (the five of before plus `find_apex`, `find_max_range`, `integrate_raw_at`).
   A third-party engine that implements only the five no longer satisfies `isinstance(engine, EngineProtocol)`: add the three
   (or subclass `BaseIntegrationEngine`). The in-tree engines are unaffected (they have all eight), and so are the engine loader and
