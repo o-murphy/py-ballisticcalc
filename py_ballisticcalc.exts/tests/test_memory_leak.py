@@ -1,127 +1,89 @@
-"""Stress / integrity tests around Cython ShotProps allocation lifecycle.
+"""Stress / integrity tests around the lifecycle of the C ABI engine and trajectory sequences.
 
-Layers provided:
-1. Drag evaluation retained-size check via `tracemalloc`.
-2. Allocation/free churn across randomized BC / muzzle velocity to detect monotonic RSS growth.
-3. Per-iteration C struct integrity validation (curve_len & mach_len zeroed after free).
-4. Table edge cases: parametrize over full tables (G1, G7) and a synthetic 2-point minimal table
-    to exercise shortest-path spline init.
+Layers:
+1. Python-side retention of repeated short integrations, via ``tracemalloc`` (three drag tables).
+2. Engine create / set_shot / integrate / destroy churn with RSS drift check.
+3. High-volume re-initialization with random parameters (no-crash churn).
+4. 25000-call loops of the cheapest wrapper calls, for engines and trajectory sequences (tracemalloc + RSS).
 
-NOTE: These tests focus on Python-visible retention characteristics. Native heap leaks that
-stay out of Python's allocator will require external tools (ASan / Valgrind) or optional
-allocation counters compiled behind a macro. This suite is intentionally lightweight enough
-to run under a `@pytest.mark.stress` opt-in.
+The native heap is checked by the ASan/LSan job (see ``scripts/``); these tests measure what Python can see.
 """
 
 from __future__ import annotations
 
 import gc
 import random
+import statistics
 import tracemalloc
+
 import pytest
 
-from py_ballisticcalc.drag_tables import TableG7, TableG1
-from py_ballisticcalc.drag_model import DragModel
+from py_ballisticcalc.drag_model import DragDataPoint, DragModel
+from py_ballisticcalc.drag_tables import TableG1, TableG7
 from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
-from py_ballisticcalc.unit import Velocity
-from py_ballisticcalc_exts._test_engine import CythonEngineTestHarness
-from py_ballisticcalc_exts._test_helpers import free_shot, shot_props_addr, introspect_shot
+from py_ballisticcalc.trajectory_data import TrajFlag
+from py_ballisticcalc.unit import Distance, Velocity
+from py_ballisticcalc_exts import CythonizedRK4IntegrationEngine
+from py_ballisticcalc_exts.traj_data import CythonizedBaseTrajSeq
 
 pytestmark = pytest.mark.stress
 
-DRAG_CONST = 2.08551e-04
+CALLS = 25_000
 
 
-def _make_engine(dm=None, mv_fps: float = 2790.0):
+def _shot(dm=None, mv_fps: float = 2790.0) -> Shot:
     if dm is None:
         dm = DragModel(0.31, TableG7)
-    shot = Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(mv_fps)), weapon=Weapon())
-    eng = CythonEngineTestHarness({})
-    eng.prepare(shot)
-    return eng, shot
+    return Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(mv_fps)), weapon=Weapon())
+
+
+def _short(eng, shot):
+    return eng.integrate(shot, Distance.Foot(100), Distance.Foot(5), filter_flags=TrajFlag.RANGE)
 
 
 def _minimal_two_point_table():
-    # Smallest reasonable monotone table (Mach, CD) entries
-    from py_ballisticcalc.drag_model import DragDataPoint
-
     return [DragDataPoint(0.5, 0.2), DragDataPoint(1.5, 0.18)]
+
+
+def _freeze_gc():
+    if hasattr(gc, "freeze"):
+        try:
+            gc.freeze()
+        except RuntimeError:
+            pass
 
 
 @pytest.mark.parametrize(
     "table_variant",
-    [
-        ("G7", TableG7),
-        ("G1", TableG1),
-        ("MIN2", _minimal_two_point_table()),
-    ],
+    [("G7", TableG7), ("G1", TableG1), ("MIN2", _minimal_two_point_table())],
     ids=lambda p: p[0],
 )
-def test_drag_eval_memory_growth(table_variant):
-    # Freeze GC to reduce allocator noise (Python 3.12+) – safe if available
-    if hasattr(gc, "freeze"):
-        try:
-            gc.freeze()
-        except RuntimeError:  # already frozen / edge case
-            pass
-
+def test_short_integration_memory_growth(table_variant):
+    """Repeated short integrations on one engine retain no Python-visible memory."""
+    _freeze_gc()
     _, table = table_variant
-    # Build unique DM so we trigger full drag curve interpolation each parametrization
-    dm = DragModel(0.305, table)
-    eng, _ = _make_engine(dm=dm, mv_fps=2790.0)
-
-    # Table can be list of dict-like or DragDataPoint objects depending on variant
-    def _mach(dp):
-        return dp["Mach"] if isinstance(dp, dict) else dp.Mach
-
-    xs = [_mach(dp) for dp in table]
-    rnd = random.Random(42)
-    WARMUP = 1000
-    BATCHES = 5
-    BATCH_SIZE = 5000
-    LEAK_THRESHOLD_BYTES = 1_000  # keep tight; adjust if CI noise observed
-
-    for _ in range(WARMUP):
-        if len(xs) < 2:
-            continue
-        i = rnd.randint(0, len(xs) - 2)
-        m = xs[i] + (xs[i + 1] - xs[i]) * rnd.random()
-        _ = eng.drag(m)
-
+    eng = CythonizedRK4IntegrationEngine({})
+    shot = _shot(DragModel(0.305, table))
+    for _ in range(500):
+        _short(eng, shot)
     gc.collect()
     tracemalloc.start()
     snap0 = tracemalloc.take_snapshot()
-    for _ in range(BATCHES):
-        inner = BATCH_SIZE if len(xs) > 2 else max(1000, BATCH_SIZE // 4)
-        for _ in range(inner):
-            if len(xs) < 2:
-                continue
-            i = rnd.randint(0, len(xs) - 2)
-            m = xs[i] + (xs[i + 1] - xs[i]) * rnd.random()
-            _ = eng.drag(m)
+    for _ in range(5):
+        for _ in range(CALLS // 5):
+            rows = _short(eng, shot)
+            del rows
         gc.collect()
     snap1 = tracemalloc.take_snapshot()
+    tracemalloc.stop()
     total_diff = sum(s.size_diff for s in snap1.compare_to(snap0, "filename"))
-    top_stats_by_lineno = snap1.compare_to(snap0, "lineno")
-    if total_diff >= LEAK_THRESHOLD_BYTES:
-        print(f"\n--- Top 10 retained allocations for {table_variant[0]} ---")
-        for stat in top_stats_by_lineno[:10]:
-            print(stat)
-        print("-------------------------------------------------------")
-
-    assert total_diff < LEAK_THRESHOLD_BYTES, (
-        f"Possible leak for table {table_variant[0]}: {total_diff} bytes retained (> {LEAK_THRESHOLD_BYTES})"
-    )
+    assert total_diff < 1_000, f"Possible leak for table {table_variant[0]}: {total_diff} bytes retained"
 
 
-def test_engine_alloc_free_churn_no_growth_and_struct_zeroing():
-    """Churn allocations with random BC / MV and assert no RSS drift + post-free zeroing.
-
-    Also validates the helper-reported struct fields are cleared after free.
-    """
+def test_engine_alloc_free_churn_no_growth():
+    """Create, use and drop engines with random BC / MV: no RSS drift."""
     import psutil
-    import statistics
 
     rss_samples = []
     proc = psutil.Process()
@@ -129,31 +91,11 @@ def test_engine_alloc_free_churn_no_growth_and_struct_zeroing():
     ITER = 2000
     SAMPLE_EVERY = 200
     for i in range(ITER):
-        # Randomize BC slightly & pick table alternately (exercise both)
         table = TableG7 if (i % 2) else TableG1
-        bc = 0.28 + (rnd.random() * 0.02)
-        mv = 2500 + rnd.randint(-40, 40)
-        dm = DragModel(bc, table)
-        shot = Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(mv)), weapon=Weapon())
-        eng = CythonEngineTestHarness({})
-        # Use low-level init + introspection path first
-        addr = shot_props_addr(eng)
-        # Not yet initialized; introspect should show zeros
-        pre = introspect_shot(addr)
-        assert pre["curve_len"] == 0 and pre["mach_len"] == 0
-        eng.prepare(shot)
-        # Introspect live struct (non-zero lengths)
-        addr = shot_props_addr(eng)
-        mid = introspect_shot(addr)
-        assert mid["curve_len"] > 0 and mid["mach_len"] == mid["curve_len"] + 1, "Curve & Mach list length mismatch"
-        # Touch a few drags and stability branch
-        _ = eng.drag(1.1)
-        _ = eng.update_stability()
-
-        # DEPRECATED: Free via helper to exercise zeroing implemented in _release_trajectory
-        free_shot(eng)
-        post = introspect_shot(addr)
-        assert post["curve_len"] == 0 and post["mach_len"] == 0, "Struct not zeroed after free"
+        dm = DragModel(0.28 + rnd.random() * 0.02, table)
+        shot = _shot(dm, 2500 + rnd.randint(-40, 40))
+        eng = CythonizedRK4IntegrationEngine({})
+        assert len(_short(eng, shot)) > 1
         del eng
         if (i + 1) % SAMPLE_EVERY == 0:
             gc.collect()
@@ -163,32 +105,94 @@ def test_engine_alloc_free_churn_no_growth_and_struct_zeroing():
 
 
 def test_high_volume_reinitialization_randomized_parameters():
-    """Rapid reinitialization stressing stability coefficient & wind branches.
-
-    Does not focus on RSS; instead ensures no crashes and struct reset invariants.
-    """
+    """Rapid re-initialization of one engine (set_config + set_shot on every call): no crash."""
     rnd = random.Random(1337)
+    eng = CythonizedRK4IntegrationEngine({})
     for i in range(1000):
         table = TableG1 if (i % 3 == 0) else TableG7
-        # Random BC + muzzle velocity + slight shape variation (weight/diameter proxies left default)
-        bc = 0.25 + rnd.random() * 0.05
-        mv = 2500 + rnd.random() * 400
-        dm = DragModel(bc, table)
-        shot = Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(mv)))
-        eng = CythonEngineTestHarness({})
-        eng.prepare(shot)
-        # Evaluate a random Mach in table span
-        xs = [dp["Mach"] for dp in table]
-        if len(xs) >= 2:
-            j = rnd.randint(0, len(xs) - 2)
-            m = xs[j] + (xs[j + 1] - xs[j]) * rnd.random()
-            _ = eng.drag(m)
-        _ = eng.update_stability()
-        # Free and verify zeroed
-        addr = shot_props_addr(eng)
-        free_shot(eng)
-        post = introspect_shot(addr)
-        assert post["curve_len"] == 0 and post["mach_len"] == 0
-        del eng
+        dm = DragModel(0.25 + rnd.random() * 0.05, table)
+        shot = _shot(dm, 2500 + rnd.random() * 400)
+        assert len(_short(eng, shot)) > 1
         if (i + 1) % 400 == 0:
             gc.collect()
+
+
+def test_engine_object_loop_25000():
+    """25000 engine constructions and deletions: RSS stays flat after warm-up."""
+    import psutil
+
+    proc = psutil.Process()
+    for _ in range(1000):
+        CythonizedRK4IntegrationEngine({})
+    gc.collect()
+    before = proc.memory_info().rss
+    for _ in range(CALLS):
+        CythonizedRK4IntegrationEngine({})
+    gc.collect()
+    after = proc.memory_info().rss
+    # Allow a small allocator slack (4 MiB); a leaked engine (tens of KiB with its buffers) would show up far above it
+    assert after - before < 4 * 1024 * 1024, f"RSS grew by {after - before} bytes over {CALLS} engines"
+
+
+def test_traj_seq_loop_25000():
+    """25000 sequences: create, append a few rows, read them, drop. No Python-visible retention and flat RSS."""
+    import psutil
+
+    _freeze_gc()
+    proc = psutil.Process()
+
+    def once():
+        seq = CythonizedBaseTrajSeq()
+        for k in range(8):
+            seq.append(0.1 * k, 10.0 * k, 0.5 * k, 0.0, 2000.0 - k, 1.0, 0.0, 2.0)
+        assert len(seq) == 8
+        _ = seq[3]
+        _ = seq.get_at("time", 0.25)
+        return seq
+
+    for _ in range(1000):
+        once()
+    gc.collect()
+    rss0 = proc.memory_info().rss
+    tracemalloc.start()
+    snap0 = tracemalloc.take_snapshot()
+    for _ in range(CALLS):
+        once()
+    gc.collect()
+    snap1 = tracemalloc.take_snapshot()
+    tracemalloc.stop()
+    diff = sum(s.size_diff for s in snap1.compare_to(snap0, "filename"))
+    assert diff < 10_000, f"{diff} bytes retained by Python"
+    assert proc.memory_info().rss - rss0 < 4 * 1024 * 1024
+
+
+def test_error_path_loop_25000():
+    """Error returns (a failing C call) do not leak the exception payload objects."""
+    import psutil
+
+    from py_ballisticcalc.exceptions import OutOfRangeError
+
+    proc = psutil.Process()
+    eng = CythonizedRK4IntegrationEngine({})
+    shot = _shot()
+    seq = CythonizedBaseTrajSeq()
+    for _ in range(2000):
+        with pytest.raises(IndexError):
+            seq[5]
+    gc.collect()
+    rss0 = proc.memory_info().rss
+    for _ in range(CALLS):
+        try:
+            seq[5]
+        except IndexError:
+            pass
+    # an out-of-range ask through the engine builds an OutOfRangeError each time
+    for _ in range(2000):
+        try:
+            eng.find_max_range(shot, (-90.0, -89.99))
+        except OutOfRangeError:
+            pass
+        except Exception:
+            pass
+    gc.collect()
+    assert proc.memory_info().rss - rss0 < 4 * 1024 * 1024

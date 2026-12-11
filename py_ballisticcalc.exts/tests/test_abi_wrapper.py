@@ -1,0 +1,169 @@
+"""Wrapper-level behaviour of the C ABI binding: version check, error kinds, termination reasons, index handling."""
+
+from __future__ import annotations
+
+import pytest
+
+from py_ballisticcalc.drag_model import DragDataPoint, DragModel
+from py_ballisticcalc.drag_tables import TableG7
+from py_ballisticcalc.exceptions import InterceptionError, OutOfRangeError, RangeError, ZeroFindingError
+from py_ballisticcalc.munition import Ammo, Weapon
+from py_ballisticcalc.shot import Shot
+from py_ballisticcalc.trajectory_data import TrajectoryData
+from py_ballisticcalc.unit import Angular, Distance, Velocity
+from py_ballisticcalc_exts import CythonizedRK4IntegrationEngine
+from py_ballisticcalc_exts._test_helpers import abi_version_check, make_base_traj_data, range_error_for_reason
+from py_ballisticcalc_exts.traj_data import CythonizedBaseTrajData, CythonizedBaseTrajSeq
+
+
+def _shot(**kw) -> Shot:
+    return Shot(ammo=Ammo(dm=DragModel(0.31, TableG7), mv=Velocity.FPS(2700)), weapon=Weapon(**kw))
+
+
+# ---- version check -------------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "3.0.7", "3.9.0", "3.0.0-rc1", "dev", "", "unknown", "2.2.1-74-g6a17dfc", "1.0.0-3-gabc"])
+def test_version_check_accepts(version):
+    abi_version_check(version)
+
+
+@pytest.mark.parametrize("version", ["4.0.0", "2.2.1", "9.0.0-1-gabc", "2.9.9"])
+def test_version_check_rejects_other_major(version):
+    with pytest.raises(ImportError):
+        abi_version_check(version)
+
+
+def test_version_check_accepts_newer_minor():
+    # the header of this build is 3.0.x: a 3.<minor lower than the header's> is not constructible while minor == 0,
+    # so pin the boundary that exists: the same major is accepted with any larger minor
+    abi_version_check("3.1.0")
+
+
+# ---- termination reasons -------------------------------------------------------------------------------------------
+
+
+def test_termination_reason_target_range_is_normal_end():
+    assert range_error_for_reason(1) is None
+
+
+@pytest.mark.parametrize(
+    "reason,kind",
+    [(2, RangeError.MinimumVelocityReached), (3, RangeError.MaximumDropReached), (4, RangeError.MinimumAltitudeReached)],
+)
+def test_termination_reason_short_ends(reason, kind):
+    err = range_error_for_reason(reason)
+    assert isinstance(err, RangeError)
+    assert err.reason == kind
+
+
+@pytest.mark.parametrize("reason", [0, 5, 6, -1, 99])
+def test_termination_reason_not_returned_by_ok_is_runtime_error(reason):
+    with pytest.raises(RuntimeError, match="termination reason"):
+        range_error_for_reason(reason)
+
+
+# ---- error kinds of the status table -------------------------------------------------------------------------------
+
+
+def test_out_of_range_error_payload():
+    eng = CythonizedRK4IntegrationEngine({})
+    with pytest.raises(OutOfRangeError) as ei:
+        eng.zero_angle(_shot(), Distance.Mile(300))
+    assert ei.value.requested_distance is not None
+    assert ei.value.max_range is not None
+    assert ei.value.look_angle is not None
+    assert "Distance" in str(ei.value) or "range" in str(ei.value).lower()
+
+
+def test_zero_finding_error_payload():
+    eng = CythonizedRK4IntegrationEngine({})
+    shot = _shot()
+    # A target the barrel cannot reach by a huge look angle: the search does not converge or the range is out
+    with pytest.raises((ZeroFindingError, OutOfRangeError)):
+        eng.zero_angle(shot, Distance.Yard(100_000))
+
+
+def test_interception_error_carries_the_last_row_pair():
+    eng = CythonizedRK4IntegrationEngine({})
+    with pytest.raises(InterceptionError) as ei:
+        eng.integrate_raw_at(_shot(), "position.x", 1.0e9)
+    last = ei.value.last_data
+    assert isinstance(last[0], CythonizedBaseTrajData)
+    assert isinstance(last[1], TrajectoryData)
+    # the message has no "Runtime error (" decoration of the core
+    assert not str(ei.value).startswith(("Runtime error (", "Value error ("))
+
+
+def test_invalid_key_attribute_is_attribute_error():
+    eng = CythonizedRK4IntegrationEngine({})
+    with pytest.raises(AttributeError, match="Cannot interpolate on 'bogus'"):
+        eng.integrate_raw_at(_shot(), "bogus", 1.0)
+
+
+def test_domain_status_of_static_interpolate_is_zero_division():
+    # three points with equal times: a zero-width segment is a DOMAIN status
+    p = make_base_traj_data(1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+    with pytest.raises(ZeroDivisionError):
+        CythonizedBaseTrajData.interpolate("time", 1.0, p, p, p)
+
+
+# ---- TrajSeq indices -----------------------------------------------------------------------------------------------
+
+
+def test_seq_huge_index_is_index_error():
+    seq = CythonizedBaseTrajSeq()
+    seq.append(0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0)
+    for idx in (2**31, 2**40, -(2**40), 2**63 - 1):
+        with pytest.raises(IndexError):
+            seq[idx]
+    assert seq[-1] is not None
+    assert seq[0] is not None
+
+
+def test_seq_interpolate_at_index_edges():
+    seq = CythonizedBaseTrajSeq()
+    for k in range(4):
+        seq.append(0.1 * k, 10.0 * k, 0.0, 0.0, 100.0, 0.0, 0.0, 1.0)
+    # the library normalizes a negative index once: -3 is the same step as 1
+    a = seq.interpolate_at(1, "time", 0.15)
+    b = seq.interpolate_at(-3, "time", 0.15)
+    assert a.time == b.time and a.position.x == b.position.x
+    for idx in (0, 3, 2**40, -(2**40)):
+        with pytest.raises(IndexError):
+            seq.interpolate_at(idx, "time", 0.15)
+
+
+# ---- one engine, many shots: the per-call set_shot is complete ------------------------------------------------------
+
+
+def test_engine_state_does_not_leak_between_calls():
+    eng = CythonizedRK4IntegrationEngine({})
+    hot = _shot()
+    twisted = _shot(twist=Distance.Inch(10))
+    first = eng.integrate(hot, Distance.Yard(300), Distance.Yard(100))
+    eng.integrate(twisted, Distance.Yard(500), Distance.Yard(100))
+    again = eng.integrate(hot, Distance.Yard(300), Distance.Yard(100))
+    assert [r.distance.raw_value for r in first] == [r.distance.raw_value for r in again]
+    assert [r.windage.raw_value for r in first] == [r.windage.raw_value for r in again]
+    assert [r.height.raw_value for r in first] == [r.height.raw_value for r in again]
+
+
+def test_search_ops_do_not_change_the_next_integrate():
+    """A search op overwrites the engine's aim; the next call sets the shot again, so the result is the same."""
+    eng = CythonizedRK4IntegrationEngine({})
+    shot = _shot()
+    shot.relative_angle = Angular.Degree(3)
+    before = eng.integrate(shot, Distance.Yard(200), Distance.Yard(100))
+    eng.zero_angle(shot, Distance.Yard(300))
+    eng.find_max_range(shot)
+    eng.find_apex(shot)
+    after = eng.integrate(shot, Distance.Yard(200), Distance.Yard(100))
+    assert [r.height.raw_value for r in before] == [r.height.raw_value for r in after]
+
+
+def test_two_point_drag_table_integrates():
+    dm = DragModel(0.31, [DragDataPoint(0.5, 0.2), DragDataPoint(1.5, 0.18)])
+    shot = Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(2700)), weapon=Weapon())
+    eng = CythonizedRK4IntegrationEngine({})
+    assert len(eng.integrate(shot, Distance.Yard(100), Distance.Yard(50))) >= 2
