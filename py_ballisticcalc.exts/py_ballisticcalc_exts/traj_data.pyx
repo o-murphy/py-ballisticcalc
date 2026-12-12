@@ -3,7 +3,8 @@
 Low-level, high-performance trajectory buffer and interpolation helpers (Cython).
 
 This module provides:
-- CythonizedBaseTrajSeq: a contiguous C buffer of BCLIBCFFI_BaseTrajData steps (the bclibc C ABI's BCLIBCFFI_TrajSeq) with
+- CythonizedBaseTrajSeq: a contiguous C buffer of BCLIBCFFI_BaseTrajData steps (the bclibc C ABI's BCLIBCFFI_TrajSeq)
+with
     append/index access.
 - Monotone-preserving PCHIP (cubic Hermite) interpolation on the raw buffer without
     allocating Python objects.
@@ -11,7 +12,8 @@ This module provides:
     (time, mach, position.{x,y,z}, velocity.{x,y,z}) and slant_height.
 
 Design note: the sequence is owned by the C library; every method calls the C ABI on the handle and builds the Python
-result from the filled struct. A failure is a status plus a BCLIBCFFI_Error that raise_std_error() turns into the exception.
+result from the filled struct. A failure is a status plus a BCLIBCFFI_Error that raise_std_error() turns into the
+exception.
 """
 
 from cython cimport final
@@ -20,7 +22,6 @@ from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_BaseTrajData,
     BCLIBCFFI_Error,
     BCLIBCFFI_TrajectoryData,
-    BCLIBCFFI_TrajSeq,
     BCLIBCFFI_ERR_DOMAIN,
     BCLIBCFFI_get_version,
     BCLIBCFFI_traj_seq_create,
@@ -43,7 +44,8 @@ check_abi_version(BCLIBCFFI_get_version())
 
 
 cdef inline int32_t _index_to_c(Py_ssize_t idx):
-    """An index as the C ABI takes it. A sequence holds fewer than 2**31 steps (an ABI count is 32 bits), so an index outside
+    """An index as the C ABI takes it. A sequence holds fewer than 2**31 steps (an ABI count is 32 bits), so an index
+    outside
     the 32-bit range is out of bounds like any other: it is clamped to the nearest 32-bit value, and the library answers
     with its out-of-bounds error (the message does not carry the index)."""
     if idx > INT32_MAX:

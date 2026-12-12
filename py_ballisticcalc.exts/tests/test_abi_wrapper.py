@@ -167,3 +167,98 @@ def test_two_point_drag_table_integrates():
     shot = Shot(ammo=Ammo(dm=dm, mv=Velocity.FPS(2700)), weapon=Weapon())
     eng = CythonizedRK4IntegrationEngine({})
     assert len(eng.integrate(shot, Distance.Yard(100), Distance.Yard(50))) >= 2
+
+
+# ---- one engine shared by threads --------------------------------------------------------------------------------------
+
+
+def _fingerprint(rows):
+    return tuple((r.time, r.distance.raw_value, r.height.raw_value, r.velocity.raw_value) for r in rows)
+
+
+@pytest.mark.parametrize("engine_cls_name", ["CythonizedRK4IntegrationEngine", "CythonizedDormandPrinceIntegrationEngine"])
+def test_two_threads_one_engine_give_single_thread_results(engine_cls_name):
+    """The engine descriptor and the wrapper's scratch buffers are guarded by a per-engine lock.
+
+    Two threads call integrate, zero_angle and find_apex on one engine with different shots (different drag tables, so the
+    scratch buffers have different sizes, and different winds). Every result equals the single-thread result.
+    """
+    import threading
+
+    import py_ballisticcalc_exts as exts
+    from py_ballisticcalc.drag_tables import TableG1
+    from py_ballisticcalc.conditions import Wind
+    from py_ballisticcalc.unit import Velocity as V
+
+    eng = getattr(exts, engine_cls_name)({})
+
+    def make(i):
+        table = TableG1 if i else TableG7
+        shot = Shot(
+            ammo=Ammo(dm=DragModel(0.25 + 0.1 * i, table), mv=V.FPS(2500 + 400 * i)),
+            weapon=Weapon(twist=Distance.Inch(8 + 4 * i)),
+            winds=[Wind(V.MPH(3 + 5 * i), Angular.Degree(90), Distance.Yard(150 * (k + 1))) for k in range(1 + 6 * i)],
+        )
+        shot.relative_angle = Angular.Degree(2 + i)
+        return shot
+
+    shots = [make(0), make(1)]
+
+    def work(i):
+        s = shots[i]
+        return (
+            _fingerprint(eng.integrate(s, Distance.Yard(400 + 200 * i), Distance.Yard(50))),
+            eng.zero_angle(s, Distance.Yard(100 + 100 * i)) >> Angular.Radian,
+            eng.find_apex(s).time,
+        )
+
+    expected = [work(0), work(1)]
+    errors: list = []
+    barrier = threading.Barrier(2)
+
+    def runner(i):
+        try:
+            barrier.wait()
+            for _ in range(150):
+                got = work(i)
+                if got != expected[i]:
+                    errors.append((i, "result differs from the single-thread result"))
+                    return
+        except BaseException as e:  # noqa: BLE001
+            errors.append((i, repr(e)))
+
+    threads = [threading.Thread(target=runner, args=(i,)) for i in (0, 1)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(120)
+    assert not any(t.is_alive() for t in threads), "deadlock"
+    assert not errors, errors
+
+
+# ---- DEFAULT_TIME_STEP is not silently replaced ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("value", [0.0, -1.0, -1e-9])
+def test_non_positive_default_time_step_is_rejected(value):
+    """The ABI resolves a calc_step <= 0 to the method default; the wrapper must not let that hide a bad setting."""
+    eng = CythonizedRK4IntegrationEngine({})
+    eng.DEFAULT_TIME_STEP = value
+    for call in (
+        lambda: eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50)),
+        lambda: eng.zero_angle(_shot(), Distance.Yard(100)),
+        lambda: eng.find_max_range(_shot()),
+    ):
+        with pytest.raises(ValueError, match="DEFAULT_TIME_STEP"):
+            call()
+    eng.DEFAULT_TIME_STEP = 0.0025  # the engine is usable again
+    assert len(eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50))) >= 2
+
+
+def test_nan_default_time_step_is_a_solver_error_as_before():
+    from py_ballisticcalc.exceptions import SolverRuntimeError
+
+    eng = CythonizedRK4IntegrationEngine({})
+    eng.DEFAULT_TIME_STEP = float("nan")
+    with pytest.raises(SolverRuntimeError, match="Non-finite integration state"):
+        eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50))

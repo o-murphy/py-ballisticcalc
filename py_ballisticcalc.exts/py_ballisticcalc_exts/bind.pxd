@@ -1,4 +1,5 @@
-# pxd for py_ballisticcalc_exts.bind: the small helpers that every module of the extension shares (units, the interpolation
+# pxd for py_ballisticcalc_exts.bind: the small helpers that every module of the extension shares (units, the
+# interpolation
 # keys, the version check of the C ABI). Nothing here calls the C ABI.
 from libc.stdint cimport int32_t
 

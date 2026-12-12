@@ -1,6 +1,7 @@
 # cython: freethreading_compatible=True
 """Helpers shared by the modules of the extension: unit and vector constructors, the interpolation keys and the check of
-the bclibc C ABI version. The Python objects of a shot are converted in base_engine.pyx, next to the engine that owns the
+the bclibc C ABI version. The Python objects of a shot are converted in base_engine.pyx, next to the engine that owns
+the
 buffers the conversion fills."""
 
 import re
@@ -68,7 +69,8 @@ cdef int check_abi_version(const char *library_version) except -1:
     """Raises ImportError when the bclibc library is not of this module's ABI major version.
 
     The rule of docs/abi_v3/plan.md (1.1): the library's version is the numeric MAJOR.MINOR.PATCH prefix of
-    BCLIBCFFI_get_version(); it is compatible when MAJOR equals the header's (a newer MINOR only adds functions). A string
+    BCLIBCFFI_get_version(); it is compatible when MAJOR equals the header's (a newer MINOR only adds functions). A
+    string
     without such a prefix is skipped. Until the maintainer tags v3.0.0, a build returns the `git describe` of its
     checkout ("2.2.1-74-g6a17dfc"), which is the previous tag and not the ABI version: a numeric prefix with a describe
     tail and a smaller major is skipped too. This extension compiles the ABI unit into its own modules, so the two

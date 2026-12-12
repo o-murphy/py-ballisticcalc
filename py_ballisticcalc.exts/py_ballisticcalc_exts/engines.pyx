@@ -8,7 +8,6 @@ handlers; scheduled samples and exact physical events are reconstructed from end
 so adaptive step spacing does not define public output rows.
 """
 from libc.math cimport isfinite
-from libc.stdint cimport int32_t
 from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_INTEGRATION_RK4,
     BCLIBCFFI_INTEGRATION_EULER,
@@ -130,16 +129,9 @@ cdef class CythonizedCashKarpIntegrationEngine(CythonizedBaseIntegrationEngine):
         self._set_tolerances(self._relative_tolerance, tolerance)
         self._absolute_tolerance = tolerance
 
-    def integrate(self, *args, **kwargs):
-        """Same as the base engine's `integrate()`, additionally snapshotting
-        this call's own step stats (see `get_step_stats()`)."""
-        cdef int32_t accepted = 0
-        cdef int32_t rejected = 0
-        result = CythonizedBaseIntegrationEngine.integrate(self, *args, **kwargs)
-        self._get_step_stats(&accepted, &rejected)
-        self._last_accepted = accepted
-        self._last_rejected = rejected
-        return result
+    cdef int _after_integrate(self) except -1:
+        """Snapshots this call's own step stats (see `get_step_stats()`), under the engine lock of `integrate()`."""
+        return self._get_step_stats(&self._last_accepted, &self._last_rejected)
 
     def get_step_stats(self):
         """Returns (accepted, rejected) step counts from *this instance's*
@@ -195,13 +187,8 @@ cdef class CythonizedDormandPrinceIntegrationEngine(CythonizedBaseIntegrationEng
         self._set_tolerances(self._relative_tolerance, value)
         self._absolute_tolerance = value
 
-    def integrate(self, *args, **kwargs):
-        cdef int32_t accepted = 0
-        cdef int32_t rejected = 0
-        result = CythonizedBaseIntegrationEngine.integrate(self, *args, **kwargs)
-        self._get_step_stats(&accepted, &rejected)
-        self._last_accepted, self._last_rejected = accepted, rejected
-        return result
+    cdef int _after_integrate(self) except -1:
+        return self._get_step_stats(&self._last_accepted, &self._last_rejected)
 
     def get_step_stats(self): return self._last_accepted, self._last_rejected
 
@@ -246,12 +233,7 @@ cdef class CythonizedTsitourasIntegrationEngine(CythonizedBaseIntegrationEngine)
         self._set_tolerances(self._relative_tolerance, value)
         self._absolute_tolerance = value
 
-    def integrate(self, *args, **kwargs):
-        cdef int32_t accepted = 0
-        cdef int32_t rejected = 0
-        result = CythonizedBaseIntegrationEngine.integrate(self, *args, **kwargs)
-        self._get_step_stats(&accepted, &rejected)
-        self._last_accepted, self._last_rejected = accepted, rejected
-        return result
+    cdef int _after_integrate(self) except -1:
+        return self._get_step_stats(&self._last_accepted, &self._last_rejected)
 
     def get_step_stats(self): return self._last_accepted, self._last_rejected
