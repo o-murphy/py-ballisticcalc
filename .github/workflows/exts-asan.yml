@@ -1,0 +1,62 @@
+name: Exts ASan + UBSan
+
+# Optional, NOT a pull request check: the cythonized extensions (which compile the bclibc C ABI and core into themselves) built with
+# AddressSanitizer and UBSan, running the exts tests and the spec tests of two engines. Nightly on the default branch, or by hand.
+# (The local equivalent is scripts/test-leaks.sh for valgrind; this job takes about 10 minutes.)
+
+on:
+  schedule:
+    - cron: "23 3 * * *" # nightly; the minute is not :00 (scheduled runs at the top of the hour are delayed)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  exts-asan:
+    name: Exts ASan + UBSan
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      SANITIZE: -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g
+    steps:
+      - uses: actions/checkout@v7
+        name: Checkout Repository Code
+        with:
+          fetch-depth: 0 # Required for setuptools-scm
+          submodules: recursive
+
+      - name: Install uv and set the python version
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2
+        with:
+          python-version: "3.13"
+          github-token: ${{ github.token }}
+          enable-cache: true
+
+      - name: Install the core and the test tools (without the exts)
+        run: uv sync --no-dev --group test --extra scipy
+
+      - name: Build the exts with ASan and UBSan
+        # The interpreter is not instrumented: the runtimes are preloaded below. Same flags as the local venv build.
+        run: |
+          rm -rf py_ballisticcalc.exts/build
+          CFLAGS="$SANITIZE" CXXFLAGS="$SANITIZE" LDFLAGS="-fsanitize=address,undefined" \
+            CYTHON_SAFETY=1 CYTHON_FORCE_REGEN=1 DISABLE_SHARED_STRIP=1 \
+            uv pip install --reinstall --no-deps ./py_ballisticcalc.exts
+          uv pip install pytest-xdist psutil
+
+      - name: Exts tests and spec tests under ASan and UBSan
+        env:
+          ASAN_OPTIONS: detect_leaks=0:quarantine_size_mb=1 # CPython itself "leaks" at exit
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+          PYTHONMALLOC: malloc
+        run: |
+          export LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)"
+          .venv/bin/python -m pytest py_ballisticcalc.exts/tests -q -m "stress or not stress" --import-mode=importlib
+          for engine in cython+rk4 cython+dopri; do
+            .venv/bin/python -m pytest tests -q -n 2 -m "not stress and not slow" --engine="$engine"
+          done
