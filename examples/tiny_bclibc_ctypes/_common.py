@@ -343,6 +343,13 @@ def _load_library(env_var: str, precision_flag: str, real_t: _RealT) -> ctypes.C
     )
     lib.tiny_bclibc_find_zero_point.restype = ctypes.c_int32
 
+    lib.tiny_bclibc_find_zero_angle.argtypes = (
+        ctypes.POINTER(b.ShotProps),
+        b.real_t,
+        ctypes.POINTER(b.real_t),
+    )
+    lib.tiny_bclibc_find_zero_angle.restype = ctypes.c_int32
+
     lib.tiny_bclibc_last_error.argtypes = ()
     lib.tiny_bclibc_last_error.restype = ctypes.c_char_p
 
@@ -541,21 +548,42 @@ class TinyBclibcIntegrationEngineBase(BaseIntegrationEngine):
             )
         return None
 
-    def _native_zero_point(self, props: ShotProps, distance: Distance) -> tuple[Angular, TrajectoryData]:
-        """Run tiny_bclibc's native zero solver for initialized shot properties."""
+    def _native_props(self, props: ShotProps):
+        """Build tiny_bclibc's ShotProps; returns (tb_props, keepalive) -- the keepalive objects own memory it points to."""
         b = self._b
         tb_shot, _keepalive = self._build_tiny_shot(props)
         curve_buf = (b.CurvePoint * tb_shot.drag_table_size)()
         tb_props = b.ShotProps()
-        rc = self._lib.tiny_bclibc_build_shot_props(
-            ctypes.byref(tb_shot), curve_buf, ctypes.byref(tb_props)
-        )
+        rc = self._lib.tiny_bclibc_build_shot_props(ctypes.byref(tb_shot), curve_buf, ctypes.byref(tb_props))
         if rc != _TINY_BCLIBC_OK:
             raise SolverRuntimeError(
                 f"tiny_bclibc_build_shot_props failed: "
                 f"{self._lib.tiny_bclibc_last_error().decode('utf-8', 'replace')}"
             )
+        return tb_props, (tb_shot, curve_buf, _keepalive)
 
+    def _native_zero_angle(self, props: ShotProps, distance: Distance) -> Angular:
+        """Run tiny_bclibc's native zero-angle search (it also answers the close-target and tiny-distance fast paths)."""
+        b = self._b
+        tb_props, _keep = self._native_props(props)
+        angle = b.real_t()
+        rc = self._lib.tiny_bclibc_find_zero_angle(
+            ctypes.byref(tb_props), b.real_t(distance >> Distance.Foot), ctypes.byref(angle)
+        )
+        if rc != _TINY_BCLIBC_OK:
+            raise SolverRuntimeError(
+                f"tiny_bclibc_find_zero_angle failed: {self._lib.tiny_bclibc_last_error().decode('utf-8', 'replace')}"
+            )
+        return Angular.Radian(angle.value)
+
+    def _native_zero_point(self, props: ShotProps, distance: Distance) -> tuple[Angular, TrajectoryData]:
+        """Run tiny_bclibc's native zero solver for initialized shot properties.
+
+        The point entry fails (TINY_BCLIBC_ERR_RUNTIME, "Zero-angle fast path ...") for a target on one of the zero fast
+        paths, where no trajectory point is evaluated; the angle entry is the one that answers those.
+        """
+        b = self._b
+        tb_props, _keep = self._native_props(props)
         result = b.ZeroPointResult()
         rc = self._lib.tiny_bclibc_find_zero_point(
             ctypes.byref(tb_props), b.real_t(distance >> Distance.Foot), ctypes.byref(result)
@@ -579,7 +607,7 @@ class TinyBclibcIntegrationEngineBase(BaseIntegrationEngine):
         if (edge := self._zero_edge(props, distance)) is not None:
             return edge
         try:
-            return self._native_zero_point(props, distance)[0]
+            return self._native_zero_angle(props, distance)
         except SolverRuntimeError:
             return super().zero_angle(shot_info, distance)
 
@@ -610,7 +638,7 @@ class TinyBclibcIntegrationEngineBase(BaseIntegrationEngine):
         props = self._init_trajectory(shot_info)
         if (edge := self._zero_edge(props, distance)) is not None:
             return edge
-        return self._native_zero_point(props, distance)[0]
+        return self._native_zero_angle(props, distance)
 
     @override
     def find_zero_point(self, shot_info: Shot, distance: Distance, lofted: bool = False) -> tuple[Angular, TrajectoryData]:
