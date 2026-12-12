@@ -49,33 +49,28 @@ It explains naming, error handling, Global Interpreter Lock (GIL) usage, and why
 
 #### Examples (patterns used)
 
-- Interpolation (nogil core):
-```python
-cdef enum InterpKey: KEY_TIME, KEY_MACH, KEY_POS_X, ...
-cdef int _interpolate_nogil(self, Py_ssize_t idx, InterpKey key_kind, double key_value, BCLIBCFFI_BaseTrajData* out) nogil
-
-def interpolate_at(self, idx, key_attribute, key_value):
-    # map key_attribute -> InterpKey
-    with nogil:
-        outp = self._interpolate_nogil(idx, key_kind, key_value)
-    if outp is NULL:
-        raise IndexError(...)
-    result = CythonizedBaseTrajData(...)
-    free(outp)
-    return result
+- Interpolation (status return, error struct, `nogil` call):
+```cython
+def interpolate_at(self, Py_ssize_t idx, str key_attribute, double key_value):
+    cdef int32_t key_kind = _attribute_to_key(key_attribute)   # AttributeError for an unknown key
+    cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
+    cdef BCLIBCFFI_Error err
+    if BCLIBCFFI_traj_seq_interpolate_at(self._this, _index_to_c(idx), key_kind, key_value, &out._this, &err) != 0:
+        raise_std_error(&err)            # OUT_OF_BOUNDS -> IndexError, DOMAIN/INVALID_ARGUMENT -> ValueError, ...
+    return out
 ```
 
-- Append (nogil fast-path + GIL grow):
-```python
-cdef bint _ensure_capacity_try_nogil(self, size_t min_capacity) nogil
-cdef void _append_nogil(self, double time, ...) nogil
-
-def append(self, time, ...):
-    if not self._ensure_capacity_try_nogil(self._length + 1):
-        # acquire GIL and call a grow function that may raise MemoryError
-        self._ensure_capacity(self._length + 1)
+- Engine operation (config and shot first, the call without the GIL, the lock around both):
+```cython
+self._acquire()
+try:
+    self._init_trajectory(shot_info)             # set_config + set_shot, from the Python objects, every call
     with nogil:
-        self._append_nogil(time, ...)
+        status = BCLIBCFFI_engine_find_apex(self._this, &apex, &err)
+    if status != 0:
+        raise_engine_error(&err)                 # the status table, see "The wrapper over the C ABI" below
+finally:
+    self._release()
 ```
 
 ### Practical notes
@@ -113,14 +108,43 @@ def append(self, time, ...):
     - If the function is purely a utility that both Cython modules and Python code will call and it neither needs `nogil` nor special exception mapping, `cpdef` is acceptable.
     - If the function is a hot numeric path, manipulates raw buffers/pointers, or needs careful error/status handling, implement a `cdef` nogil core and a `def` wrapper.
 
-## C helpers
+## The wrapper over the C ABI
 
-For any object in the hot path we create a C helper as follows:
+The extension binds only the public C header of bclibc, `bclibc/ffi/bclibc_ffi.h` (the C ABI, v3): no C++ headers, no `std::`
+types in the `.pxd` files. `_bcffi.pxd` is generated from the header by `py_ballisticcalc.exts/regenerate_bindings.py`
+(autopxd2; `tests/test_bindings.py` fails when the committed file is out of date). The engine and the trajectory sequence are
+opaque handles (`BCLIBCFFI_Engine *`, `BCLIBCFFI_TrajSeq *`), created in `__cinit__` and destroyed in `__dealloc__`. The
+modules that call the ABI compile the ABI unit and the core into themselves, so each `.so` stays self-contained.
 
-1. Define a C/C++ types in `<some>.h/.hpp`, and list helper functions.  Example: `typedef struct ... BCLIBC_ShotProps` and `void BCLIBC_ShotProps_release(BCLIBC_ShotProps*shot_props_ptr)`
-2. Implement any helper functions in `<some>.c/.cpp`.  These are typically to allocate and free memory.  Example: `BCLIBC_ShotProps_release()`.
-3. Copy the `struct` as a `ctypedef` to `<some>.pxd`.  (This could be automated at compile time but is not at present.)
-4. Put any conversion logic in `<some>.pyx`.  E.g., `cdef BCLIBC_Wind BCLIBC_Wind_from_py(object w):`
+Rules the wrapper follows (the contract is `docs/abi_v3/plan.md` of bclibc):
+
+1. **Per-call `set_config` + `set_shot`.** Every operation first uploads the engine config and the shot from the Python
+   objects (`_init_trajectory`), so a change made on an existing instance is seen and nothing is cached between calls. The
+   arrays of the drag table and of the winds live in buffers owned by the engine object and are reused from call to call.
+   A `DEFAULT_TIME_STEP` of 0 or less is rejected here: `set_shot` would otherwise replace it by the method's default.
+2. **Search operations overwrite the aim of the engine** (the barrel elevation of the descriptor); the next call sets the shot
+   again, so this is invisible to the caller.
+3. **Borrowed rows are copied out.** `engine_integrate` returns records that stay valid only until the next integrate on the
+   engine (or its destruction); the wrapper `memcpy`s them inside the `nogil` block, right after the call, and builds the
+   Python objects from its own copy. A `CythonizedBaseTrajSeq` row is valid until the next integrate or destroy as well.
+4. **One operation at a time per engine: a lock.** The ABI engine is single-threaded (one engine per thread) and the wrapper's
+   scratch buffers are shared by the calls of one object, so every operation (config and shot upload, the C call, the copy-out
+   of the rows and the step statistics of the adaptive engines) runs under a per-engine OS lock (`PyThread_type_lock`). It is
+   not a critical section: it stays held while the GIL is released. A thread that has to wait releases the GIL first, so the
+   holder can always finish. The lock is not reentrant: an operation never calls another operation of the same engine.
+5. **Status mapping.** A function returns a status and fills a `BCLIBCFFI_Error`; no exception crosses the ABI. For the
+   `engine_*` functions the wrapper strips the `Value error (` / `Runtime error (` decoration of the core message (the last `)`
+   strictly after the prefix); for the others the text is taken as is. 1 `SolverRuntimeError`; 2 `OutOfRangeError`;
+   3 `ZeroFindingError`; 4 `InterceptionError` (carrying `raw_data` and `full_data`); 6 and 7 `ValueError`; 8 `IndexError`;
+   9, 10, 5 and an unknown status `RuntimeError`. The static `BaseTrajData.interpolate` maps DOMAIN to `ZeroDivisionError`.
+   A zero-point result with `has_point == 0` raises `SolverRuntimeError`; a successful integrate whose termination reason is
+   not one of the four reasons raises `RuntimeError`.
+6. **Indices** are 32-bit in the ABI and 64-bit in Python: the wrapper clamps them, so a huge index gives `IndexError`.
+7. **Version check at import** (`check_abi_version`): a non-numeric library version is accepted, an equal major is accepted,
+   anything else is an `ImportError`.
+
+The tests that need the core directly (the per-Mach drag value, the atmosphere density) live in the bclibc C++ tests; the Python
+side checks the same quantities through the records of a trajectory (`tests/test_python_parity.py`).
 
 ## Memory / leak detection strategy
 

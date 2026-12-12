@@ -206,7 +206,7 @@ class CythonizedBaseIntegrationEngine(EngineProtocol):
         and returns the interpolated data point.
 
         This method initializes the trajectory using the provided shot information,
-        performs integration through the bclibc C ABI (`BCLIBCFFI_engine_integrate_raw_at`),
+        performs integration through the bclibc C ABI (`BCLIBCFFI_engine_integrate_at`),
         and handles the conversion of C results back to Python objects.
 
         Args:
