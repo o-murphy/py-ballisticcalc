@@ -213,7 +213,7 @@ elif IS_IOS:
     # (the macOS branch below would switch to the host clang). Same Apple flags as macOS; no stripping, since Apple's
     # linker has no --strip-all.
     c_compile_args = ["-g", "-O0", "-std=c99"]
-    cpp_compile_args = ["-O3", "-Wall", "-std=c++17", "-fno-exceptions", "-fno-rtti"]
+    cpp_compile_args = ["-O3", "-Wall", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off"]
     cpp_extra_link_args = ["-stdlib=libc++"]
 elif is_macos:
     c_compile_args = ["-g", "-O0", "-std=c99"]
