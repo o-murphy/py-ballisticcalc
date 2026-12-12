@@ -237,7 +237,17 @@ else:
     c_compile_args = ["-g", "-O0", "-std=c99"]
     # -ffp-contract=off: no fused multiply-add on targets that have one, so the results are those of the bclibc library
     # (its CMake build says the same) and of the other bindings, bit for bit
-    cpp_compile_args = ["-x", "c++", "-std=c++17", "-O3", "-Wall", "-g", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off"]
+    cpp_compile_args = [
+        "-x",
+        "c++",
+        "-std=c++17",
+        "-O3",
+        "-Wall",
+        "-g",
+        "-fno-exceptions",
+        "-fno-rtti",
+        "-ffp-contract=off",
+    ]
     if DISABLE_STRIP:
         cpp_extra_link_args = []
     else:
