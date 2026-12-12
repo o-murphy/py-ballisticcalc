@@ -1,4 +1,5 @@
-# The failures of the engine operations. bclibc never throws: a function returns a status and fills a BCLIBCFFI_Error. This
+# The failures of the engine operations. bclibc never throws: a function returns a status and fills a
+# BCLIBCFFI_Error. This
 # module turns the solver statuses and their payloads into the py_ballisticcalc.exceptions types; every other status is
 # mapped as raise_std_error() (result.pxd) does. Status to exception: docs/abi_v3/plan.md (2.1).
 
@@ -48,7 +49,8 @@ cdef inline void raise_engine_error(const BCLIBCFFI_Error *err):
     """Raises the py_ballisticcalc exception matching a failed engine operation.
 
     SOLVER_RUNTIME, OUT_OF_RANGE, ZERO_FINDING and INTERCEPTION -> SolverRuntimeError, OutOfRangeError, ZeroFindingError
-    and InterceptionError (the payload of the last valid point is read only for INTERCEPTION); DOMAIN and INVALID_ARGUMENT
+    and InterceptionError (the payload of the last valid point is read only for INTERCEPTION); DOMAIN and
+    INVALID_ARGUMENT
     -> ValueError, OUT_OF_BOUNDS -> IndexError, anything else (LOGIC, RUNTIME, the reserved 5, an unknown status) ->
     RuntimeError. Every message goes through strip_core_decoration().
     """

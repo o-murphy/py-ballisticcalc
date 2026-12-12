@@ -1,7 +1,8 @@
 # cython: freethreading_compatible=True
 """Test helper accessors for Cython-specific tests.
 
-This module is NOT part of the public API. The engine of the C ABI is opaque to the extension, so the former accessors of
+This module is NOT part of the public API. The engine of the C ABI is opaque to the extension, so the former
+accessors of
 the core's internal shot (the drag curve, the atmosphere, the stability coefficient) are gone with it; the stateless
 helpers of the C ABI and the public engine API cover them. What is left is a factory of the one C struct a test cannot
 build from Python.

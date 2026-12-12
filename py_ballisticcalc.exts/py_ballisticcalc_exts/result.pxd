@@ -1,8 +1,10 @@
 # The error path of the bclibc C ABI as the extension sees it (include/bclibc/ffi/bclibc_ffi.h).
 #
-# Every fallible function returns an int32_t status and fills a BCLIBCFFI_Error. This module maps a status of the functions
+# Every fallible function returns an int32_t status and fills a BCLIBCFFI_Error. This module maps a status of the
+# functions
 # that are not engine operations (the sequence, the interpolation and the shot set-up) to a Python exception; the engine
-# operations go through raise_engine_error() (exceptions.pxd), which also knows the solver payloads. The table is the one
+# operations go through raise_engine_error() (exceptions.pxd), which also knows the solver payloads. The table is the
+# one
 # of docs/abi_v3/plan.md (2.1): DOMAIN and INVALID_ARGUMENT are ValueError, OUT_OF_BOUNDS is IndexError, everything else
 # (LOGIC, RUNTIME, the reserved 5 and any status a newer minor version adds) is RuntimeError.
 from libc.string cimport strlen

@@ -1,5 +1,6 @@
 # pxd for py_ballisticcalc_exts.base_engine
 
+from cpython.pythread cimport PyThread_type_lock
 from libc.stdint cimport int32_t
 from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_Config,
@@ -29,6 +30,8 @@ cdef class CythonizedBaseIntegrationEngine:
         BCLIBCFFI_Wind *_wind_buf
         int32_t _drag_cap
         int32_t _wind_cap
+        # One operation at a time on the engine and the scratch buffers above (see _acquire in base_engine.pyx)
+        PyThread_type_lock _lock
 
     cdef double get_calc_step(CythonizedBaseIntegrationEngine self)
 
@@ -37,6 +40,11 @@ cdef class CythonizedBaseIntegrationEngine:
         CythonizedBaseIntegrationEngine self,
         object shot_info
     ) except -1
+
+    # Lock of the engine; _release never raises. _after_integrate runs under the lock after a successful integrate.
+    cdef int _acquire(CythonizedBaseIntegrationEngine self) except -1
+    cdef void _release(CythonizedBaseIntegrationEngine self) noexcept
+    cdef int _after_integrate(CythonizedBaseIntegrationEngine self) except -1
 
     cdef int _reserve(CythonizedBaseIntegrationEngine self, int32_t n_drag, int32_t n_winds) except -1
 
