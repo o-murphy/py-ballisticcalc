@@ -147,9 +147,11 @@ Rules the wrapper follows (the contract is `docs/abi_v3/plan.md` of bclibc):
 
 - `-ffp-contract=off` (GCC and Clang, also set on iOS): the exts must not fuse multiply-adds, or the last bit of a result would differ
   from the recorded values of the reference platform. MSVC and ARM64 are not verified (bclibc `docs/abi_v3/phase7_gaps.md`, G9).
-- On 32-bit x86 (Linux i686) the compiler's default is the x87 FPU, whose results are not bit-identical to SSE2, and `setup.py`
-  does not select SSE2 yet: `-msse2 -mfpmath=sse` is needed for the same bits as the other targets (bclibc G11, where the
-  bclibc suite passes with it and fails some bit-exact checks without it; the i686 struct layout is covered by `bclibc_ffi_layout_i386`).
+- On 32-bit x86 (Linux i686, Android x86) gcc and clang default to the x87 FPU, whose 80-bit intermediates do not give the bits of
+  SSE2 (x86-64 and the other targets). `setup.py` therefore adds `-msse2 -mfpmath=sse` there, and only there: the target is read from
+  `sysconfig.get_platform()` (cibuildwheel's `_PYTHON_HOST_PLATFORM`, e.g. `linux-i686`), and from the pointer size and machine for a 32-bit
+  userland on a 64-bit kernel (`_is_x86_32bit`, covered by `tests/test_build_flags.py`). x86-64, ARM, wasm32 and MSVC are untouched;
+  MSVC x86 compiles for SSE2 by default (`/arch:SSE2`, since Visual Studio 2012). bclibc's own CMake build does the same (bclibc G11).
 - `CYTHON_SAFETY=1`, `CYTHON_COVERAGE=1`, `CYTHON_FORCE_REGEN=1` and `DISABLE_SHARED_STRIP=1` are read by `setup.py`.
 - The bclibc submodule is pinned by commit; `py_ballisticcalc_exts/external/bclibc` must be initialised before a build
   (`git submodule update --init --recursive`). The version of the library is checked at import (rule 7).

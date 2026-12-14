@@ -221,6 +221,38 @@ jobs:
         with:
           platforms: all
 
+      # Some GitHub arm64 runners cannot run 32-bit ARM containers natively ("exec format error" from the manylinux
+      # armv7l image's entrypoint). Probe it with a tiny image; set up QEMU (binfmt for arm) only where it fails.
+      - name: Probe armv7 container support
+        id: armv7
+        if: ${{ contains(steps.names.outputs.archs, 'armv7l') }}
+        env:
+          PROBE_IMAGE: arm32v7/busybox:1.36
+        run: |
+          if timeout 180 docker run --rm --platform=linux/arm/v7 "$PROBE_IMAGE" uname -m; then
+            echo "armv7_native=true" >> "$GITHUB_OUTPUT"
+            echo "armv7 containers run natively on this runner"
+          else
+            echo "armv7_native=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::armv7 containers do not run natively on this runner, setting up QEMU"
+          fi
+        shell: bash
+
+      - name: Set up QEMU for armv7
+        if: ${{ steps.armv7.outputs.armv7_native == 'false' && !inputs.qemu }}
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          platforms: arm
+
+      - name: Check armv7 containers after the QEMU setup
+        if: ${{ steps.armv7.outputs.armv7_native == 'false' }}
+        env:
+          PROBE_IMAGE: arm32v7/busybox:1.36
+        run: |
+          timeout 180 docker run --rm --platform=linux/arm/v7 "$PROBE_IMAGE" uname -m \
+            || { echo "::error::armv7 containers still do not run after the QEMU setup"; exit 1; }
+        shell: bash
+
       # The core package is pure Python: one wheel, built here and copied into the test environment (test-sources
       # core-wheel), because the repository root is not visible inside Linux test containers or on Android.
       - name: Build the core wheel (pure Python)

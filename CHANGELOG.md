@@ -31,7 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `check_abi_version` runs at import and refuses a library of another major version (a non-numeric `get_version`, such as a development
   build before the first `v3.0.0` tag, is accepted). The extension modules that call the ABI compile the bclibc core and
   `src/ffi/bclibc_ffi.cpp` into themselves, so each `.so` stays self-contained; the wheels build through the same `setup.py`, and the gcc/clang
-  flags gain `-ffp-contract=off` (as bclibc's own CMake build) so that no fused multiply-add changes the last bit.
+  flags gain `-ffp-contract=off` (as bclibc's own CMake build) so that no fused multiply-add changes the last bit, and `-msse2 -mfpmath=sse` on
+  32-bit x86 targets (Linux i686, Android x86), where gcc and clang would otherwise compute with the x87 FPU and give other last bits than every other target.
   One Python engine object is now safe to share between threads: every operation runs under a per-engine lock (the C ABI engine itself is
   one per thread), and `DEFAULT_TIME_STEP` of 0 or less raises `ValueError` and NaN raises `SolverRuntimeError` (the ABI would replace
   them by the method's default step; the old engines returned an empty trajectory for 0 or less and stopped on NaN).
