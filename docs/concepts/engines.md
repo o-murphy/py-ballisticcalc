@@ -204,9 +204,9 @@ a note says otherwise.
   is not finite (NaN or infinity in position or velocity) raises `SolverRuntimeError` instead of looping.
 - **Gravity.** The standard gravity is `9.80665 / 0.3048` = 32.17404855643044 ft/s^2 (both numbers are exact definitions), and the
   Cython engines use the same value. `cGravityConstant` of the engine config must be finite and negative (`ValueError` otherwise).
-- **Slow cases of the pure-Python engines.** `find_max_range` at a look angle close to straight down (-89.9 degrees) can take minutes on the
-  pure-Python engines (about 3 minutes on one measured machine, 20 seconds at -45 degrees), because about 30 probe shots never cross the
-  line of sight and each flies to the time limit; the Cython and SciPy engines take less than a second.
+- **Slow cases of the pure-Python engines.** `find_max_range` at a look angle close to straight down (-89.9 degrees) is very slow on the
+  pure-Python engines (minutes), because about 30 probe shots never cross the line of sight and each flies to the time limit; the Cython
+  and SciPy engines take about a second.
 
 ## Third-party engines
 
