@@ -188,14 +188,16 @@ dev = [
 test-noscipy = [
     "pytest",
     "pytest-xdist",
-    "autopxd2>=4.2.0",  # tests/test_bindings.py: _bcffi.pxd is up to date
-    "psutil",  # the stress tests (tests/test_memory_leak.py)
     "typing_extensions>=4.15.0",
     "Deprecated>=3.0.1; python_version >= '3.12'",  # Deprecated 3 needs Python 3.12+
     "Deprecated>=1.3.1; python_version < '3.12'",
 ]
 test = [
     {include-group = "test-noscipy"},
+    # tests/test_bindings.py: _bcffi.pxd is up to date. Not in test-noscipy (installed on every platform, Pyodide, iOS and Android
+    # included); the test skips itself where autopxd2 is missing. The stress tests need psutil, which `ci-helpers.sh stress` installs
+    # (psutil has no wheel on Pyodide, iOS and Android either): they skip themselves without it.
+    "autopxd2>=4.2.0",
     "numpy>=2.5.0; python_version >= '3.12'",
     "numpy>=2.4.6; python_version < '3.12'",
     "scipy>=1.18.0; python_version >= '3.12'",

@@ -83,7 +83,7 @@ def test_short_integration_memory_growth(table_variant):
 
 def test_engine_alloc_free_churn_no_growth():
     """Create, use and drop engines with random BC / MV: no RSS drift."""
-    import psutil
+    psutil = pytest.importorskip("psutil", reason="psutil has no wheel on every platform")
 
     rss_samples = []
     proc = psutil.Process()
@@ -119,7 +119,7 @@ def test_high_volume_reinitialization_randomized_parameters():
 
 def test_engine_object_loop_25000():
     """25000 engine constructions and deletions: RSS stays flat after warm-up."""
-    import psutil
+    psutil = pytest.importorskip("psutil", reason="psutil has no wheel on every platform")
 
     proc = psutil.Process()
     for _ in range(1000):
@@ -136,7 +136,7 @@ def test_engine_object_loop_25000():
 
 def test_traj_seq_loop_25000():
     """25000 sequences: create, append a few rows, read them, drop. No Python-visible retention and flat RSS."""
-    import psutil
+    psutil = pytest.importorskip("psutil", reason="psutil has no wheel on every platform")
 
     _freeze_gc()
     proc = psutil.Process()
@@ -168,7 +168,7 @@ def test_traj_seq_loop_25000():
 
 def test_error_path_loop_25000():
     """Error returns (a failing C call) do not leak the exception payload objects."""
-    import psutil
+    psutil = pytest.importorskip("psutil", reason="psutil has no wheel on every platform")
 
     from py_ballisticcalc.exceptions import OutOfRangeError
 
