@@ -49,10 +49,13 @@ jobs:
           python-version: "3.13"
           github-token: ${{ github.token }}
 
-      - name: Install autopxd2 (the version of uv.lock; the pyproject groups ask for >=4.2.0)
+      # autopxd2 parses the header through headerkit, whose default libclang backend needs a libclang library. Without one headerkit falls
+      # back to another parser that silently drops every function ("autopxd left out 45 functions"), and the runner image has none that
+      # headerkit finds. The PyPI wheel bundles libclang (headerkit looks in site-packages/clang/native), so no apt step is needed.
+      - name: Install autopxd2 (the version of uv.lock; the pyproject groups ask for >=4.2.0) and libclang
         run: |
           uv venv
-          uv pip install "autopxd2==4.2.0"
+          uv pip install "autopxd2==4.2.0" "libclang==18.1.1"
 
       - name: Regenerate and compare (regenerate_bindings.py --check)
         run: .venv/bin/python py_ballisticcalc.exts/regenerate_bindings.py --check
