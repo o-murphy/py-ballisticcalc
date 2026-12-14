@@ -71,22 +71,23 @@ py-modules = ["py_ballisticcalc_exts"]
 [tool.setuptools.package-data]
 py_ballisticcalc_exts = [
     "py.typed",
-    "include/bclibc/*.hpp",
-    "src/*.cpp",
     "external/bclibc/include/bclibc/*.hpp",
     "external/bclibc/include/bclibc/ffi/*.h",
     "external/bclibc/src/*.cpp",
+    "external/bclibc/src/ffi/*.cpp",
+    "external/bclibc/src/ffi/*.hpp",
 ]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = ["py_ballisticcalc_exts*"]
-exclude = ["py_ballisticcalc_exts.include*", "py_ballisticcalc_exts.external*"]
+exclude = ["py_ballisticcalc_exts.external*"]
 
 [project.optional-dependencies]
 dev = [
     "cython>=3.2.9",
     "cython-lint>=0.21.0",
+    "autopxd2>=4.2.0",  # regenerate_bindings.py (py_ballisticcalc_exts/_bcffi.pxd)
 ]
 
 [tool.cibuildwheel]
@@ -159,8 +160,6 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "setup.py" },
     { file = "py_ballisticcalc_exts/**/*.{pyx,pxd,pyi,py}" },
-    { file = "py_ballisticcalc_exts/src/**/*.{cpp,hpp,h}" },
-    { file = "py_ballisticcalc_exts/include/**/*.{cpp,hpp,h}" },
     { file = "py_ballisticcalc_exts/external/**/*.{cpp,hpp,h}" },
     # build flags read by setup.py
     { env = "CYTHON_COVERAGE" },
@@ -179,6 +178,7 @@ fallback_version = "0.0.0.dev0"
 dev = [
     "cibuildwheel>=4.1.1",
     "cython>=3.2.9",
+    "autopxd2>=4.2.0",
 ]
 # What cibuildwheel installs next to a wheel to test it (see [tool.cibuildwheel] test-groups), and what
 # `uv sync --group test` gives for running the same tests by hand. typing_extensions and Deprecated are the core's own
@@ -194,6 +194,10 @@ test-noscipy = [
 ]
 test = [
     {include-group = "test-noscipy"},
+    # tests/test_bindings.py: _bcffi.pxd is up to date. Not in test-noscipy (installed on every platform, Pyodide, iOS and Android
+    # included); the test skips itself where autopxd2 is missing. The stress tests need psutil, which `ci-helpers.sh stress` installs
+    # (psutil has no wheel on Pyodide, iOS and Android either): they skip themselves without it.
+    "autopxd2>=4.2.0",
     "numpy>=2.5.0; python_version >= '3.12'",
     "numpy>=2.4.6; python_version < '3.12'",
     "scipy>=1.18.0; python_version >= '3.12'",
