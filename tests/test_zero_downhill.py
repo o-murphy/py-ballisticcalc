@@ -13,7 +13,9 @@ the defect are unchanged (values recorded before the fix, per engine).
 """
 
 import math
+import re
 import time
+from pathlib import Path
 
 import pytest
 
@@ -215,6 +217,19 @@ def test_first_zero_down_standalone():
 from tests.zero_downhill_guard import GUARD  # noqa: E402
 
 
+def test_guard_names_every_native_engine():
+    """Every cdef class of the exts' engines.pyx has an entry in GUARD (keyed by module and class name)."""
+    pyx = Path(__file__).resolve().parents[1] / "py_ballisticcalc.exts" / "py_ballisticcalc_exts" / "engines.pyx"
+    if not pyx.exists():
+        pytest.skip("source tree only")
+    classes = re.findall(
+        r"^cdef class (Cythonized\w+IntegrationEngine)\(", pyx.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    assert len(classes) >= 6, classes
+    missing = [c for c in classes if f"py_ballisticcalc_exts.engines.{c}" not in GUARD]
+    assert not missing, f"no GUARD entry for {missing}: record the values or rekey tests/zero_downhill_guard.py"
+
+
 def _guard_value(calc: Calculator, kind: str, look_angle: float, distance: float) -> float:
     shot = _make_shot(0.1, 800.0, look_angle)
     if kind == "ridder_deg":
@@ -229,6 +244,9 @@ def test_unchanged_results(loaded_engine_instance):
     key = f"{loaded_engine_instance.__module__}.{loaded_engine_instance.__name__}"
     recorded = GUARD.get(key)
     if recorded is None:
+        # a native engine whose class moved to another module (the C ABI exts did that once) must not drop out of the guard silently
+        if loaded_engine_instance.__module__.startswith("py_ballisticcalc_exts."):
+            pytest.fail(f"no values recorded for the native engine {key}: rekey tests/zero_downhill_guard.py")
         pytest.skip(f"no values recorded for {key}")
     calc = Calculator(engine=loaded_engine_instance)
     max_ranges: dict[float, tuple] = {}  # one search per look angle serves both the range and its angle
