@@ -49,10 +49,10 @@ jobs:
           python-version: "3.13"
           github-token: ${{ github.token }}
 
-      - name: Install autopxd2 (the version that the exts' dev and test groups ask for)
+      - name: Install autopxd2 (the version of uv.lock; the pyproject groups ask for >=4.2.0)
         run: |
           uv venv
-          uv pip install "autopxd2>=4.2.0"
+          uv pip install "autopxd2==4.2.0"
 
       - name: Regenerate and compare (regenerate_bindings.py --check)
         run: .venv/bin/python py_ballisticcalc.exts/regenerate_bindings.py --check
