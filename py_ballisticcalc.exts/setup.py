@@ -4,6 +4,7 @@
 import copy
 import os
 import platform
+import struct
 import sys
 import sysconfig
 from pathlib import Path
@@ -197,6 +198,26 @@ is_msvc = platform.system() == "Windows"
 is_macos = _SYSCONFIG_PLATFORM.startswith("macosx")
 
 
+_X86_32_ARCHS = {"i386", "i486", "i586", "i686", "x86"}
+
+
+def _is_x86_32bit(sysconfig_platform: str, machine: str, pointer_bits: int) -> bool:
+    """True when the TARGET is 32-bit x86 (Linux i686, Android x86): there gcc and clang default to the x87 FPU.
+
+    `sysconfig_platform` is the target (cibuildwheel's `_PYTHON_HOST_PLATFORM`, e.g. "linux-i686", reaches
+    sysconfig.get_platform()); `machine` and `pointer_bits` describe the running interpreter, which is the target
+    for a native build (a 32-bit userland on a 64-bit kernel reports machine "x86_64" with 32-bit pointers).
+    x86_64, arm, wasm32 and MSVC are not 32-bit x86 here (MSVC x86 compiles for SSE2 by default since Visual Studio 2012).
+    """
+    plat = sysconfig_platform.lower().replace("_", "-")
+    if plat.startswith(("linux-", "android-")):
+        if plat.rsplit("-", 1)[-1] in _X86_32_ARCHS:
+            return True
+        # a 32-bit userland under a 64-bit kernel: sysconfig reports the kernel's "linux-x86_64"
+        return plat.endswith(("x86-64", "amd64")) and pointer_bits == 32 and machine.lower() in {"x86_64", "amd64"}
+    return pointer_bits == 32 and machine.lower() in _X86_32_ARCHS | {"x86_64", "amd64"}
+
+
 if is_msvc:
     # MSVC-specific flags
     c_compile_args = ["/O2", "/W3"]
@@ -248,6 +269,11 @@ else:
         "-fno-rtti",
         "-ffp-contract=off",
     ]
+    if _is_x86_32bit(_SYSCONFIG_PLATFORM, platform.machine(), struct.calcsize("P") * 8):
+        # 32-bit x86 defaults to the x87 FPU (80-bit intermediates, double rounding): SSE2 gives the results of the
+        # other targets bit for bit (every x86 CPU a Python 3.11+ wheel can run on has it)
+        c_compile_args += ["-msse2", "-mfpmath=sse"]
+        cpp_compile_args += ["-msse2", "-mfpmath=sse"]
     if DISABLE_STRIP:
         cpp_extra_link_args = []
     else:
