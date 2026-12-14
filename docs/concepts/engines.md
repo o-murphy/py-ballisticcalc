@@ -183,6 +183,31 @@ not only Cash-Karp:
    `cython+rk4` benefit from the same accuracy improvement even though their fixed,
    dense step rarely exposed the original bug.
 
+## Behaviour notes
+
+Properties of the engines that are decisions, not defects. They hold for every engine (the Python, SciPy and Cython ones), except where
+a note says otherwise.
+
+- **Negative target distance.** `zero_angle`, `find_zero_angle` and `find_zero_point` do not take a negative distance: they raise
+  `ZeroFindingError`. To aim backwards use the look angle.
+- **No crossing.** `find_max_range` answers a range of 0 ft when no launch angle of the bracket crosses the line of sight (a bracket below
+  the look angle, a degenerate bracket, a shot that starts below `cMinimumAltitude`). `find_zero_angle` and `find_zero_point` then raise
+  `OutOfRangeError` with a maximum range of 0. A NaN or infinite bound of the bracket raises `SolverRuntimeError`.
+- **Iteration limit.** `cMaxIterations` limits the golden-section search of the maximum range as well as the zero search (the maximum-range
+  search also stops when its angle interval is below 1e-6 rad).
+- **Step queries.** A value that lies inside an integration step (a RANGE or TIME row, `integrate_raw_at`, `BaseTrajData.interpolate`) is
+  located on the cubic Hermite interpolant of that step: end positions with the end velocities as slopes. The 3-point PCHIP is only the
+  fallback when no step brackets the value, and the `method` argument selects that fallback only. A first-order method (Euler) is
+  inaccurate near the apex because of its step, not because of the interpolation.
+- **Vacuum and plain zeros.** `Vacuum()`, `Atmo(pressure=Pressure.hPa(0))` and `Atmo(pressure=0)` are the same drag-free flight. A plain
+  zero is a value (a pressure of 0 is a vacuum, a temperature of 0 is a temperature); only `None` means "use the default". A state that
+  is not finite (NaN or infinity in position or velocity) raises `SolverRuntimeError` instead of looping.
+- **Gravity.** The standard gravity is `9.80665 / 0.3048` = 32.17404855643044 ft/s^2 (both numbers are exact definitions), and the
+  Cython engines use the same value. `cGravityConstant` of the engine config must be finite and negative (`ValueError` otherwise).
+- **Slow cases of the pure-Python engines.** `find_max_range` at a look angle close to straight down (-89.9 degrees) can take minutes on the
+  pure-Python engines (about 3 minutes on one measured machine, 20 seconds at -45 degrees), because about 30 probe shots never cross the
+  line of sight and each flies to the time limit; the Cython and SciPy engines take less than a second.
+
 ## Third-party engines
 
 Other packages can register engines through entry points (see [Custom Engines](#custom-engines)).
