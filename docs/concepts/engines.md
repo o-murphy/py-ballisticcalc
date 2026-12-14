@@ -84,6 +84,10 @@ Cythonized engines are compiled for maximum performance.  Include the `[exts]` o
     uv add py-ballisticcalc[exts]
     ```
 
+The compiled engines are a wrapper over the C ABI of the `bclibc` core (see [Cython Notes](../internals/cython.md#the-wrapper-over-the-c-abi)).
+One engine object may be shared between threads: each operation takes a per-engine lock, so calls on the same engine run one at a time
+(use one engine per thread for parallel work). A `DEFAULT_TIME_STEP` of 0 or less raises `ValueError` (NaN raises `SolverRuntimeError`).
+
 ## Adaptive integration
 
 `cython+dopri` and `cython+tsitouras` are two structurally-identical

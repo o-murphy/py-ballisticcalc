@@ -143,6 +143,17 @@ Rules the wrapper follows (the contract is `docs/abi_v3/plan.md` of bclibc):
 7. **Version check at import** (`check_abi_version`): a non-numeric library version is accepted, an equal major is accepted,
    anything else is an `ImportError`.
 
+### Build flags
+
+- `-ffp-contract=off` (GCC and Clang, also set on iOS): the exts must not fuse multiply-adds, or the last bit of a result would differ
+  from the recorded values of the reference platform. MSVC and ARM64 are not verified (bclibc `docs/abi_v3/phase7_gaps.md`, G9).
+- On 32-bit x86 (Linux i686) the compiler's default is the x87 FPU, whose results are not bit-identical to SSE2, and `setup.py`
+  does not select SSE2 yet: `-msse2 -mfpmath=sse` is needed for the same bits as the other targets (bclibc G11, where the
+  bclibc suite passes with it and fails some bit-exact checks without it; the i686 struct layout is covered by `bclibc_ffi_layout_i386`).
+- `CYTHON_SAFETY=1`, `CYTHON_COVERAGE=1`, `CYTHON_FORCE_REGEN=1` and `DISABLE_SHARED_STRIP=1` are read by `setup.py`.
+- The bclibc submodule is pinned by commit; `py_ballisticcalc_exts/external/bclibc` must be initialised before a build
+  (`git submodule update --init --recursive`). The version of the library is checked at import (rule 7).
+
 The tests that need the core directly (the per-Mach drag value, the atmosphere density) live in the bclibc C++ tests; the Python
 side checks the same quantities through the records of a trajectory (`tests/test_python_parity.py`).
 
@@ -180,6 +191,8 @@ on layered techniques that scale better and keep production code minimal:
      - Linux / WSL: `valgrind --leak-check=full python -m pytest tests -k stress` (slow but definitive)
      - AddressSanitizer (ASan): build extension with `CFLAGS="-O2 -g -fsanitize=address"` &
          `LDFLAGS="-fsanitize=address"` then run stress tests; reports use‑after‑free, double free, leaks.
+         The optional workflow `.github/workflows/exts-asan.yml` (nightly and manual) does this with ASan and UBSan:
+         the runtimes are `LD_PRELOAD`ed into the uninstrumented interpreter and `detect_leaks=0`.
      - macOS: `leaks` tool or Instruments (Allocations & Leaks templates).
      - Windows: Visual Studio Diagnostics, Dr. Memory, or Application Verifier + Debug CRT (set
          `_CrtSetDbgFlag(_CRTDBG_ALLOC_MEM_DF | _CRTDBG_LEAK_CHECK_DF)` inside a small harness).

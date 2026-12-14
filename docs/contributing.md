@@ -106,7 +106,7 @@ If you want to contribute to cythonized extensions you can also install them in 
     uv sync --extra exts
     ```
 
-`uv` rebuilds the extensions automatically when their sources (`.pyx`, `.pxd`, `.cpp`, `.hpp`, ...)
+`uv` rebuilds the extensions automatically when their sources (`.pyx`, `.pxd`, `.pyi`, and the `bclibc` sources of the submodule under `external/`)
 or the build-flag environment variables (`CYTHON_COVERAGE`, `CYTHON_SAFETY`, ...) change.
 The core and the extensions packages take their version from git (`setuptools-scm`) and refuse to import if the versions differ,
 so both are re-installed after every commit. Always pass `--extra exts` to `uv sync` / `uv run` when working with the extensions
