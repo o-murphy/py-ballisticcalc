@@ -2,8 +2,9 @@
 
 This module defines the EngineProtocol type protocol that all ballistic
 calculation engines must implement. The protocol specifies the interface
-for integrating trajectories and finding zeroing angles, enabling
-interchangeable engine implementations throughout the library.
+for integrating trajectories, finding zeroing angles, and locating the
+apex, the maximum range and a raw trajectory point, enabling interchangeable
+engine implementations throughout the library.
 
 The EngineProtocol uses Python's typing.Protocol to define a structural
 type that engine classes must conform to, ensuring consistent behavior
@@ -17,9 +18,9 @@ Type Variables:
     ConfigT: Configuration type for the engine (covariant)
 
 Note:
-    All engine implementations must provide integrate(), zero-angle, and
-    zero-point methods with the exact signatures specified in this protocol
-    to ensure compatibility with the Calculator interface and other library
+    All engine implementations must provide the eight methods (integrate, zero_angle, zero_point,
+    find_zero_angle, find_zero_point, find_apex, find_max_range and integrate_raw_at) with the signatures
+    specified in this protocol to ensure compatibility with the Calculator interface and other library
     components.
 """
 
@@ -53,6 +54,10 @@ class EngineProtocol(Protocol):
         - zero_angle / find_zero_angle: Calculate a zero angle.
         - zero_point / find_zero_point: Calculate a zero angle and retain its
           terminal trajectory point.
+        - find_apex: Find the apex of the trajectory.
+        - find_max_range: Find the maximum slant range and the launch angle that reaches it.
+        - integrate_raw_at: Integrate until a raw key (time, position, velocity, mach) reaches a value
+          and return the point where it does.
 
     Examples:
         ```python
@@ -82,6 +87,18 @@ class EngineProtocol(Protocol):
                 # Implementation here
                 pass
 
+            def find_apex(self, shot_info):
+                # Implementation here
+                pass
+
+            def find_max_range(self, shot_info, angle_bracket_deg=(0, 90)):
+                # Implementation here
+                pass
+
+            def integrate_raw_at(self, shot_info, key_attribute, target_value):
+                # Implementation here
+                pass
+
         config = BaseEngineConfigDict(cStepMultiplier=1.0)
         engine = MyEngine(config)
         isinstance(engine, EngineProtocol)  # True
@@ -95,7 +112,12 @@ class EngineProtocol(Protocol):
         This protocol uses structural subtyping (duck typing) which means any class
         that implements the required methods will be considered compatible, even if
         it doesn't explicitly inherit from EngineProtocol. The @runtime_checkable
-        decorator enables isinstance() checks at runtime.
+        decorator enables isinstance() checks at runtime, and checks only that all eight
+        methods exist, not their signatures.
+
+        The method bodies below are stubs: a class that inherits EngineProtocol explicitly
+        (as in the example above) and does not override a method silently inherits the stub, which
+        does nothing and returns None.  Override all eight, or do not inherit (structural typing is enough).
     """
 
     def integrate(
@@ -180,10 +202,18 @@ class EngineProtocol(Protocol):
             Angular: Launch angle required to hit the target.
 
         Raises:
-            ValueError: If shot_info contains invalid parameters or distance
-                       is negative or unreasonably large.
+            ValueError: If shot_info contains invalid parameters.
             ZeroFindingError: If the iterative algorithm fails to converge.
             OutOfRangeError: If the target distance exceeds maximum effective range.
+
+        Note:
+            Edge cases (the Python and the native engines agree): a distance shorter than 0.01 ft returns the
+            look angle (the shot is not aimed: the zero cannot be measured that close); a target closer than
+            about `2 * max(|sight height * cos(cant)|, calc step)` is solved geometrically (straight line, no
+            gravity or drag); a negative distance is not supported (aim backwards with the look angle) and raises
+            `ZeroFindingError`.  Cant is part of the shot: the sight height is rotated by it, the solver keeps
+            the shot's barrel azimuth, and the returned angle is the barrel elevation for that shot, which hits
+            the line of sight at the target.
 
         Note:
             This method returns the lower of the two ballistic solutions hit a target point.
@@ -242,6 +272,16 @@ class EngineProtocol(Protocol):
             lofted: If True, select the higher trajectory that reaches the
                 zero point; otherwise select the lower trajectory.
 
+        Note:
+            Edge cases (the Python and the native engines agree): a distance shorter than 0.01 ft returns the
+            look angle (the shot is not aimed: the zero cannot be measured that close); a target closer than
+            about `2 * max(|sight height * cos(cant)|, calc step)` is solved geometrically (straight line, no
+            gravity or drag); a negative distance is not supported (aim backwards with the look angle) and raises
+            `ZeroFindingError`.  Cant is part of the shot: the sight height is rotated by it, the solver keeps
+            the shot's barrel azimuth, and the returned angle is the barrel elevation for that shot, which hits
+            the line of sight at the target.  A lofted search whose only sign change is a jump of the miss (a shot
+            near the vertical that falls short or carries past the target), not a zero, raises `ZeroFindingError`.
+
         Returns:
             Barrel elevation needed to hit the zero point.
         """
@@ -262,6 +302,10 @@ class EngineProtocol(Protocol):
             lofted: If True, select the higher trajectory that reaches the
                 zero point; otherwise select the lower trajectory.
 
+        Note:
+            For a distance shorter than 0.01 ft and for a close target (see `find_zero_angle`) no trajectory is
+            evaluated, so `SolverRuntimeError` is raised instead of returning a point.
+
         Returns:
             A pair of the selected barrel elevation and the corresponding
             terminal trajectory point.
@@ -269,6 +313,63 @@ class EngineProtocol(Protocol):
         Raises:
             SolverRuntimeError: If a zero-angle fast path did not evaluate a
                 trajectory point.
+        """
+        ...
+
+    def find_apex(self, shot_info: Shot) -> TrajectoryData:
+        """Find the apex of the trajectory: the point where the vertical velocity goes from positive to negative.
+
+        Args:
+            shot_info: Complete shot configuration used for the integration.
+
+        Returns:
+            The trajectory data at the apex.
+
+        Raises:
+            SolverRuntimeError: If no apex is found in the trajectory.
+            ValueError: If the barrel elevation is not greater than 0.
+        """
+        ...
+
+    def find_max_range(
+        self, shot_info: Shot, angle_bracket_deg: tuple[float, float] = (0, 90)
+    ) -> tuple[Distance, Angular]:
+        """Find the maximum range along the look angle of the shot, and the launch angle that reaches it.
+
+        Args:
+            shot_info: Complete shot configuration (gun, ammo, environment, look angle).
+            angle_bracket_deg: Bracket `(low, high)` in degrees of the launch angles to search.  Both bounds must be
+                finite.  A reversed bracket (`low > high`) is not searched: the range is that of the launch angle in the
+                middle of the bracket.
+
+        Returns:
+            A pair of the maximum slant range and the launch angle to reach it.  If no launch angle of the
+            bracket crosses the line of sight (the bracket lies below the look angle, it is degenerate, or the shot
+            starts below the minimum altitude), the range is 0 ft and the angle is meaningless.
+
+        Raises:
+            SolverRuntimeError: If a bound of the bracket is NaN or infinite.
+        """
+        ...
+
+    def integrate_raw_at(self, shot_info: Shot, key_attribute: str, target_value: float) -> tuple[Any, TrajectoryData]:
+        """Integrate until a raw key reaches a target value and return the point where it does.
+
+        Args:
+            shot_info: Complete shot configuration used for the integration.
+            key_attribute: The raw field to track: 'time', 'mach', 'position.x', 'position.y', 'position.z',
+                'velocity.x', 'velocity.y' or 'velocity.z' (raw units: seconds, feet, feet per second; `mach` is
+                the speed of sound at the point, not a Mach number).
+            target_value: The value the key must reach.
+
+        Returns:
+            A pair of the raw point (a `BaseTrajData`, or an engine-specific equivalent such as
+            `CythonizedBaseTrajData`) and the same point as `TrajectoryData`.
+
+        Raises:
+            AttributeError: If `key_attribute` is not one of the keys above.
+            InterceptionError: If the integration ends before the key reaches the value; `last_data` holds the
+                last integrated point as a (raw point, `TrajectoryData`) pair.
         """
         ...
 
