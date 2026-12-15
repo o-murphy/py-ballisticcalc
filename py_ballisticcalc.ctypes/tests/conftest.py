@@ -53,6 +53,7 @@ class Spy:
         self.monkeypatch = monkeypatch
         self.calls: dict[str, int] = {}
         self.created = 0
+        self._dead: set[int | None] = set()  # addresses of destroyed engines not yet reused by a create
         self.destroyed: list[int] = []
         self._mutex = threading.Lock()
         self._active_per_handle: dict[int, int] = {}
@@ -101,11 +102,15 @@ class Spy:
             status = create(out, err)
             if status == 0:
                 self.created += 1
+                self._dead.discard(
+                    handle_of(getattr(out, "_obj", None))
+                )  # malloc reuses the address of a destroyed engine
             return status
 
         def spy_destroy(handle):
             address = handle_of(handle)
-            again = address in self.destroyed
+            again = address in self._dead
+            self._dead.add(address)
             self.destroyed.append(address)
             if again:
                 return None  # a second destroy of one handle is what the tests report; the library would abort on it

@@ -20,8 +20,10 @@ Environment variables:
 
 import glob
 import os
+import platform
 import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import sysconfig
@@ -69,6 +71,25 @@ def _target_kind() -> str:
     if sys.platform == "win32":
         return "windows"
     return "unix"  # Linux, glibc and musl
+
+
+_X86_32_ARCHS = {"i386", "i486", "i586", "i686", "x86"}
+
+
+def _is_x86_32bit(sysconfig_platform: str, machine: str, pointer_bits: int) -> bool:
+    """True when the TARGET is 32-bit x86 (Linux i686, Android x86): there gcc and clang default to the x87 FPU.
+
+    Same rule as py_ballisticcalc.exts/setup.py: `sysconfig_platform` is the target (cibuildwheel's `_PYTHON_HOST_PLATFORM`
+    reaches sysconfig.get_platform()); `machine` and `pointer_bits` describe the running interpreter (a 32-bit userland under a
+    64-bit kernel reports machine "x86_64" with 32-bit pointers). x86_64, arm, wasm32 and MSVC are not 32-bit x86 here (MSVC x86
+    compiles for SSE2 by default).
+    """
+    plat = sysconfig_platform.lower().replace("_", "-")
+    if plat.startswith(("linux-", "android-")):
+        if plat.rsplit("-", 1)[-1] in _X86_32_ARCHS:
+            return True
+        return plat.endswith(("x86-64", "amd64")) and pointer_bits == 32 and machine.lower() in {"x86_64", "amd64"}
+    return pointer_bits == 32 and machine.lower() in _X86_32_ARCHS | {"x86_64", "amd64"}
 
 
 def _msvc_arm() -> bool:
@@ -141,12 +162,18 @@ def _compile_and_link(out_dir: Path) -> Path:
             list(cc.linker_exe),
         )
         ffi_macros = []
+        # 32-bit x86 defaults to the x87 FPU (80-bit intermediates, double rounding): SSE2 gives the results of the other
+        # targets bit for bit (bclibc's CMake and the Cython build pass the same flags)
+        x86_32 = kind == "unix" and _is_x86_32bit(
+            sysconfig.get_platform(), platform.machine(), struct.calcsize("P") * 8
+        )
+        sse2 = ["-msse2", "-mfpmath=sse"] if x86_32 else []
         if kind == "emscripten":
             # a WebAssembly side module (Pyodide loads it with dlopen through ctypes). pyodide-build puts its own flags
             # (-O, -fPIC, -fwasm-exceptions, -sSUPPORT_LONGJMP=wasm) in CFLAGS/CXXFLAGS/LDFLAGS, which are kept above; there is
             # no version script or strip for wasm-ld, and the C++ runtime goes into the module
             lib_name = "libbclibc_ffi.so"
-            compile_args = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-fPIC"]
+            compile_args = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-fPIC"]  # wasm has no FMA, no x87
             link_args = ["-sSIDE_MODULE=1"]
         elif kind == "macos":
             lib_name = "libbclibc_ffi.dylib"
@@ -159,7 +186,7 @@ def _compile_and_link(out_dir: Path) -> Path:
             lib_name = "libbclibc_ffi.so"
             compile_args = [
                 "-O3", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-fPIC",
-                "-ffunction-sections", "-fdata-sections",
+                "-ffunction-sections", "-fdata-sections", *sse2,
             ]  # fmt: skip
             # only the BCLIBCFFI_* symbols are exported; the C++ runtime goes into the library when the toolchain has it as
             # a static library (musl and glibc), so the wheel does not depend on the distribution's libstdc++

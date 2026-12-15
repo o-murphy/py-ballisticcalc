@@ -82,7 +82,7 @@ def test_the_reader_of_the_test_is_strict():
     record = ctypes.create_string_buffer(strict.size)
     with pytest.raises(TypeError, match="bytes-like object is required"):
         strict.unpack_from(ctypes.c_double())
-    assert len(strict.unpack_from(record.raw)) == 16
+    assert len(strict.unpack_from(record.raw)) == 17  # 15 doubles, the flag, reserved
 
 
 def test_find_apex(engine):

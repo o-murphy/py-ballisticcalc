@@ -66,7 +66,7 @@ def test_create_integrate_destroy_loop(G, spy):
 
     assert spy.created == CALLS + 2_000
     assert len(spy.destroyed) == spy.created, "an engine was not destroyed"
-    assert len(set(spy.destroyed)) <= spy.created and None not in spy.destroyed
+    assert None not in spy.destroyed
     assert growth < 16 * MIB, f"RSS grew by {growth / MIB:.1f} MiB over {CALLS} engines"
 
 

@@ -15,7 +15,6 @@ import ctypes as C
 import math
 import operator
 import os
-import re
 import struct
 import threading
 import weakref
@@ -163,8 +162,6 @@ def _traj(r) -> TrajectoryData:
     return _traj_values(_TRAJ_FMT.unpack_from(C.string_at(C.addressof(r), _TRAJ_FMT.size)))
 
 
-
-
 # ---------------------------------------------------------------- status to exception (docs/abi_v3/plan.md 2.1, 2.2)
 
 
@@ -241,7 +238,7 @@ _INT32_MAX = 2**31 - 1
 def _clamp_index(index: int) -> int:
     """A Python index for an int32 parameter: clamped to +-INT32_MAX, so a huge index is out of bounds (IndexError) and does
     not wrap around to a valid one (2**32 would be 0). The library normalises a negative index once."""
-    return -_INT32_MAX if index < -_INT32_MAX else _INT32_MAX if index > _INT32_MAX else index
+    return -_INT32_MAX if index < -_INT32_MAX else min(index, _INT32_MAX)
 
 
 def _copy_records(pointer, count: int) -> bytes:
@@ -340,7 +337,10 @@ class NativeBaseTrajSeq:
         """The point where value == slant height (position.y*cos(a) - position.x*sin(a))."""
         err = _G.BCLIBCFFI_Error()
         out = _G.BCLIBCFFI_BaseTrajData()
-        if _G.BCLIBCFFI_traj_seq_get_at_slant_height(self._handle, look_angle_rad, value, C.byref(out), C.byref(err)) != 0:
+        if (
+            _G.BCLIBCFFI_traj_seq_get_at_slant_height(self._handle, look_angle_rad, value, C.byref(out), C.byref(err))
+            != 0
+        ):
             raise_std_error(err)
         return _base_data(out)
 
@@ -451,7 +451,7 @@ class _ShotUpload(_EngineBase):
                 "configuration inputs"
             )
         if step <= 0.0:
-            raise ValueError("DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got %r" % step)
+            raise ValueError(f"DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got {step!r}")
         return step
 
     def _reserve(self, n_drag: int, n_winds: int) -> None:
@@ -719,3 +719,121 @@ class _NativeEngine(_ShotUpload):
         if status != 0:
             raise_engine_error(err)
         return Distance.Foot(out.value)
+
+
+# ---------------------------------------------------------------- the engines
+
+
+class _FixedEngine(_NativeEngine):
+    """A fixed-step engine (Euler, RK4, Velocity Verlet)."""
+
+
+class _AdaptiveEngine(_NativeEngine):
+    """An adaptive engine (Cash-Karp, Dormand-Prince, Tsitouras) with SciPy-style tolerances.
+
+    ``relative_tolerance`` and a scalar ``absolute_tolerance`` (both default to 1e-6) are the component-wise error scale of
+    scipy.integrate.solve_ivp: ``atol + rtol * max(abs(y), abs(y_new))`` for each of the six state values, then an RMS norm.
+    The config dict may carry them as ``relative_tolerance`` and ``absolute_tolerance``.
+    """
+
+    def __init__(self, config=None):
+        base_config = config
+        rtol = atol = 1e-6
+        if isinstance(config, dict):
+            base_config = config.copy()
+            rtol = base_config.pop("relative_tolerance", rtol)
+            atol = base_config.pop("absolute_tolerance", atol)
+        super().__init__(base_config)
+        self._relative_tolerance = 1e-6  # what set_method installed
+        self._absolute_tolerance = 1e-6
+        self._last_accepted = self._last_rejected = 0
+        self.relative_tolerance = rtol
+        self.absolute_tolerance = atol
+
+    def _set_tolerances(self, rtol: float, atol: float) -> None:
+        err = _G.BCLIBCFFI_Error()
+        with self._lock:
+            self._check_open()
+            status = _G.BCLIBCFFI_engine_set_tolerances(self._handle, rtol, atol, C.byref(err))
+        if status != 0:
+            raise_std_error(err)
+
+    @property
+    def relative_tolerance(self) -> float:
+        """SciPy-style relative local-error tolerance (default: ``1e-6``)."""
+        return self._relative_tolerance
+
+    @relative_tolerance.setter
+    def relative_tolerance(self, value: float) -> None:
+        value = float(value)
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError("relative_tolerance must be finite and positive")
+        self._set_tolerances(value, self._absolute_tolerance)
+        self._relative_tolerance = value
+
+    @property
+    def absolute_tolerance(self) -> float:
+        """Scalar SciPy-style absolute local-error tolerance (default: ``1e-6``), applied to all six state components."""
+        return self._absolute_tolerance
+
+    @absolute_tolerance.setter
+    def absolute_tolerance(self, value: float) -> None:
+        value = float(value)
+        if not math.isfinite(value) or value < 0.0:
+            raise ValueError("absolute_tolerance must be finite and non-negative")
+        self._set_tolerances(self._relative_tolerance, value)
+        self._absolute_tolerance = value
+
+    def _after_integrate(self) -> None:
+        err = _G.BCLIBCFFI_Error()
+        stats = _G.BCLIBCFFI_StepStats()
+        if _G.BCLIBCFFI_engine_get_step_stats(self._handle, C.byref(stats), C.byref(err)) != 0:
+            raise_std_error(err)
+        self._last_accepted, self._last_rejected = stats.accepted, stats.rejected
+
+    def get_step_stats(self) -> tuple[int, int]:
+        """(accepted, rejected) step counts of *this instance's* most recent `integrate()` call, snapshotted under the lock
+        right after it returned (a reader on another thread sees the last completed run, not one in progress)."""
+        return self._last_accepted, self._last_rejected
+
+
+class NativeEulerIntegrationEngine(_FixedEngine):
+    """Euler engine run by the bclibc_ffi library (base step 0.5 ft of distance)."""
+
+    _NATIVE_METHOD = "euler"
+    DEFAULT_TIME_STEP = 0.5
+
+
+class NativeRK4IntegrationEngine(_FixedEngine):
+    """Runge-Kutta 4 engine run by the bclibc_ffi library (base step 0.0025 s)."""
+
+    _NATIVE_METHOD = "rk4"
+    DEFAULT_TIME_STEP = 0.0025
+
+
+class NativeVelocityVerletIntegrationEngine(_FixedEngine):
+    """Velocity Verlet engine run by the bclibc_ffi library (base step 0.001 s)."""
+
+    _NATIVE_METHOD = "verlet"
+    DEFAULT_TIME_STEP = 0.001
+
+
+class NativeCashKarpIntegrationEngine(_AdaptiveEngine):
+    """Cash-Karp 5(4) adaptive engine run by the bclibc_ffi library (base step 0.0025 s)."""
+
+    _NATIVE_METHOD = "rkck"
+    DEFAULT_TIME_STEP = 0.0025
+
+
+class NativeDormandPrinceIntegrationEngine(_AdaptiveEngine):
+    """Dormand-Prince 5(4) adaptive engine run by the bclibc_ffi library (base step 0.0025 s)."""
+
+    _NATIVE_METHOD = "dopri"
+    DEFAULT_TIME_STEP = 0.0025
+
+
+class NativeTsitourasIntegrationEngine(_AdaptiveEngine):
+    """Tsitouras 5(4) adaptive engine run by the bclibc_ffi library (base step 0.0025 s)."""
+
+    _NATIVE_METHOD = "tsit"
+    DEFAULT_TIME_STEP = 0.0025
