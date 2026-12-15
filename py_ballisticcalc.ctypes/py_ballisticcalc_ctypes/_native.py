@@ -343,3 +343,86 @@ class NativeBaseTrajSeq:
         if _G.BCLIBCFFI_traj_seq_get_at_slant_height(self._handle, look_angle_rad, value, C.byref(out), C.byref(err)) != 0:
             raise_std_error(err)
         return _base_data(out)
+
+
+# ---------------------------------------------------------------- the engine: lifetime and lock
+
+_METHODS = {"rk4": 0, "euler": 1, "verlet": 2, "rkck": 3, "dopri": 4, "tsit": 5}  # BCLIBCFFI_IntegrationMethod
+
+
+def _destroy_engine(handle) -> None:
+    """The finalizer of an engine: the library's destroy, looked up now. It holds the handle only, never the engine."""
+    _G.BCLIBCFFI_engine_destroy(handle)
+
+
+class _EngineBase:
+    """What one engine of the C ABI needs around it: the handle, destroyed exactly once, and a lock.
+
+    The library allows one engine to be used by one thread at a time (see "Thread safety" in the header, and the Cython
+    layer's `_acquire`). Every operation of this object runs under ``self._lock``: the config and shot upload, the native
+    call, the copy of the borrowed rows and the read of the step statistics. The lock is a plain `threading.Lock`: it is not
+    reentrant, and no operation calls another one of the same engine while it holds it. A thread that waits for it does not
+    hold the GIL (the native call of the thread that holds it runs without it), so they cannot deadlock.
+
+    The handle is destroyed by ``close()`` or, if that was not called, when the engine is collected: both go through one
+    `weakref.finalize`, which runs once.
+    """
+
+    _NATIVE_METHOD = "rk4"
+    DEFAULT_TIME_STEP = 0.0025
+    APEX_IS_MAX_RANGE_RADIANS = float(_PyBaseIntegrationEngine.APEX_IS_MAX_RANGE_RADIANS)
+    ALLOWED_ZERO_ERROR_FEET = float(_PyBaseIntegrationEngine.ALLOWED_ZERO_ERROR_FEET)
+
+    def __init__(self, config=None):
+        """
+        Args:
+            config (BaseEngineConfig | BaseEngineConfigDict | None): The engine configuration.
+        """
+        self._config = create_base_engine_config(config)
+        _load_library()
+        G = _G
+        err = G.BCLIBCFFI_Error()
+        handle = C.POINTER(G.BCLIBCFFI_Engine)()
+        if G.BCLIBCFFI_engine_create(C.byref(handle), C.byref(err)) != 0:
+            raise_std_error(err)  # RUNTIME: out of memory
+        self._handle = handle
+        self._lock = threading.Lock()
+        self._finalizer = weakref.finalize(self, _destroy_engine, handle)
+        self._finalizer.atexit = False
+        self._mach = self._cd = self._winds = None  # upload buffers, grown when a shot needs more (under the lock)
+        self._set_method(_METHODS[self._NATIVE_METHOD])
+
+    def close(self) -> None:
+        """Destroys the native engine. Idempotent; later operations raise RuntimeError."""
+        with self._lock:
+            self._finalizer()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc) -> None:
+        self.close()
+
+    def _check_open(self) -> None:
+        if not self._finalizer.alive:
+            raise RuntimeError("engine is closed")
+
+    def _set_method(self, method: int) -> None:
+        err = _G.BCLIBCFFI_Error()
+        with self._lock:
+            self._check_open()
+            status = _G.BCLIBCFFI_engine_set_method(self._handle, method, C.byref(err))
+        if status != 0:
+            raise_std_error(err)
+
+    @property
+    def integration_step_count(self) -> int:
+        """The number of integration steps of the last integration (of any operation)."""
+        err = _G.BCLIBCFFI_Error()
+        stats = _G.BCLIBCFFI_StepStats()
+        with self._lock:
+            self._check_open()
+            status = _G.BCLIBCFFI_engine_get_step_stats(self._handle, C.byref(stats), C.byref(err))
+        if status != 0:
+            raise_std_error(err)
+        return stats.integration_step_count
