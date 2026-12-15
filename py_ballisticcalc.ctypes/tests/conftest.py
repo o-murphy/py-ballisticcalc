@@ -8,6 +8,7 @@ one seam these tests use; no test reads the wrapper's other private state except
 
 import ctypes
 import gc
+import os
 import threading
 
 import pytest
@@ -21,15 +22,22 @@ def G():
     """The generated bindings with the library loaded; the tests skip where the bclibc_ffi library is not built here.
 
     Only "the library file is not there" skips: a library that is there and refused (version, layout) fails the tests.
+    In CI (``CI`` or ``CIBUILDWHEEL`` set: the wheel under test carries the library) a missing library fails too, so
+    that these tests can never be skipped there.
     """
+    in_ci = bool(os.environ.get("CI") or os.environ.get("CIBUILDWHEEL"))
+
+    def missing(why):
+        (pytest.fail if in_ci else pytest.skip)(f"the bclibc_ffi library is not built here: {why}")
+
     try:
         native._load_library()
     except ImportError as exc:
         if str(exc).startswith("Could not load"):
-            pytest.skip(f"the bclibc_ffi library is not built here: {exc}")
+            missing(exc)
         raise
     except OSError as exc:
-        pytest.skip(f"the bclibc_ffi library is not built here: {exc}")
+        missing(exc)
     return native._G
 
 
