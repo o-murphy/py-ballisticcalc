@@ -24,7 +24,7 @@ jobs:
         shell: bash
 
       - name: Install uv and set Python version
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: "3.12"
           activate-environment: "true"
