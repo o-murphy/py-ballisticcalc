@@ -426,3 +426,101 @@ class _EngineBase:
         if status != 0:
             raise_std_error(err)
         return stats.integration_step_count
+
+
+# ---------------------------------------------------------------- the engine: config and shot upload
+
+
+class _ShotUpload(_EngineBase):
+    """set_config and set_shot, before every operation (the config is read from the Python object on every call, so a change
+    made on an existing instance is seen; the shot is converted into floats in internal units from the Python objects, and the
+    library keeps nothing of the arrays after set_shot returns)."""
+
+    def get_calc_step(self) -> float:
+        """The integration step: the engine's base step (`DEFAULT_TIME_STEP`) times `cStepMultiplier`."""
+        return self.DEFAULT_TIME_STEP * self._config.cStepMultiplier
+
+    def _calc_step(self) -> float:
+        """The step to hand to set_shot, or an exception. A `calc_step <= 0` or NaN is replaced by the method's default in
+        set_shot, which would hide a bad setting (docs/abi_v3/phase7_gaps.md G10): NaN raises SolverRuntimeError with the text
+        of a non-finite integration, 0 or less raises ValueError. Checked before set_config and set_shot."""
+        step = self.get_calc_step()
+        if math.isnan(step):
+            raise SolverRuntimeError(
+                "Non-finite integration state (NaN or Inf in position or velocity): check the shot, atmosphere and "
+                "configuration inputs"
+            )
+        if step <= 0.0:
+            raise ValueError("DEFAULT_TIME_STEP (times cStepMultiplier) must be positive, got %r" % step)
+        return step
+
+    def _reserve(self, n_drag: int, n_winds: int) -> None:
+        if self._mach is None or len(self._mach) < n_drag:
+            self._mach = (C.c_double * n_drag)()
+            self._cd = (C.c_double * n_drag)()
+        if self._winds is None or len(self._winds) < n_winds:
+            self._winds = (_G.BCLIBCFFI_Wind * max(n_winds, 1))()
+
+    def _upload(self, shot_info) -> float:
+        """Under the lock: checks the engine is open and the step is valid, then set_config and set_shot. Returns the step."""
+        self._check_open()
+        step = self._calc_step()
+        G = _G
+        err = G.BCLIBCFFI_Error()
+        config = self._config
+        cfg = G.BCLIBCFFI_Config()
+        cfg.cStepMultiplier = config.cStepMultiplier
+        cfg.cZeroFindingAccuracy = config.cZeroFindingAccuracy
+        cfg.cMinimumVelocity = config.cMinimumVelocity
+        cfg.cMaximumDrop = config.cMaximumDrop
+        cfg.cMaxIterations = operator.index(config.cMaxIterations)  # a float raises TypeError, as it always did
+        cfg.cGravityConstant = config.cGravityConstant
+        cfg.cMinimumAltitude = config.cMinimumAltitude
+        if G.BCLIBCFFI_engine_set_config(self._handle, C.byref(cfg), C.byref(err)) != 0:
+            raise_std_error(err)
+
+        ammo = shot_info.ammo
+        dm = ammo.dm
+        atmo = shot_info.atmo
+        weapon = shot_info.weapon
+        winds = tuple(shot_info.winds)  # one snapshot: the count and the loop agree
+        table = dm.drag_table
+        n_drag, n_winds = len(table), len(winds)
+        self._reserve(n_drag, n_winds)
+        mach, cd, wind_buf = self._mach, self._cd, self._winds
+        for i, point in enumerate(table):
+            mach[i] = point.Mach
+            cd[i] = point.CD
+        for i, w in enumerate(winds):
+            wind_buf[i].velocity_fps = w.velocity._fps
+            wind_buf[i].direction_from_rad = w.direction_from._rad
+            wind_buf[i].until_distance_ft = w.until_distance._feet
+            wind_buf[i].max_distance_ft = w.MAX_DISTANCE_FEET
+
+        shot = G.BCLIBCFFI_Shot()
+        shot.bc = dm.BC
+        shot.weight_grain = dm.weight._grain
+        shot.diameter_inch = dm.diameter._inch
+        shot.length_inch = dm.length._inch
+        shot.muzzle_velocity_fps = ammo.get_velocity_for_temp(atmo.powder_temp)._fps
+        shot.sight_height_ft = weapon.sight_height._feet
+        shot.twist_inch = weapon.twist._inch
+        shot.temp_c = atmo._t0
+        shot.pressure_hpa = atmo._p0
+        shot.altitude_ft = atmo._a0
+        shot.humidity = atmo.humidity
+        shot.look_angle_rad = shot_info.look_angle._rad
+        shot.barrel_elevation_rad = shot_info.barrel_elevation._rad
+        shot.barrel_azimuth_rad = shot_info.barrel_azimuth._rad
+        shot.cant_angle_rad = shot_info.cant_angle._rad
+        shot.latitude_deg = math.nan if shot_info.latitude is None else shot_info.latitude
+        shot.azimuth_deg = math.nan if shot_info.azimuth is None else shot_info.azimuth
+        shot.calc_step = step
+        shot.drag_table_size = n_drag
+        shot.wind_count = n_winds
+        shot.mach_data = C.cast(mach, C.POINTER(C.c_double))
+        shot.cd_data = C.cast(cd, C.POINTER(C.c_double))
+        shot.winds = C.cast(wind_buf, C.POINTER(G.BCLIBCFFI_Wind)) if n_winds > 0 else None
+        if G.BCLIBCFFI_engine_set_shot(self._handle, C.byref(shot), C.byref(err)) != 0:
+            raise_std_error(err)
+        return step
