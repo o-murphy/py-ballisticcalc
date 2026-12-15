@@ -29,7 +29,10 @@ ENGINES = ["rk4_engine", "euler_engine", "scipy_engine", "cythonized_rk4_engine"
 
 
 # No subprocesses: Pyodide and iOS have none, and on Android sys.executable is "" (see .github/scripts/cibw_run_engines.py)
-NO_SUBPROCESS = sys.platform in ("emscripten", "ios", "android")
+# GraalPy on Windows cannot capture the output of a child ("The handle is invalid")
+NO_SUBPROCESS = sys.platform in ("emscripten", "ios", "android") or (
+    sys.platform == "win32" and sys.implementation.name == "graalpy"
+)
 
 
 def _load(name):
@@ -95,7 +98,7 @@ def test_default_and_moon_gravity_work(engine_name):
     assert (moon[-1].height >> Distance.Inch) > (earth[-1].height >> Distance.Inch)
 
 
-@pytest.mark.skipif(NO_SUBPROCESS, reason="no subprocesses on this platform (Pyodide, iOS, Android)")
+@pytest.mark.skipif(NO_SUBPROCESS, reason="no usable subprocesses on this platform (Pyodide, iOS, Android, GraalPy on Windows)")
 @pytest.mark.parametrize("engine_name", ["cythonized_rk4_engine", "cythonized_euler_engine"])
 def test_cythonized_does_not_hang(engine_name):
     """A subprocess with a timeout, so a regression (infinite loop in C++) fails instead of blocking the suite."""
