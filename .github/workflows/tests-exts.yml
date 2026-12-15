@@ -115,7 +115,10 @@ jobs:
   full:
     name: ${{ matrix.name }}
     needs: wheel_matrix
-    if: github.event_name != 'push'
+    # Not the implicit success(): `changes` (schedule only) is skipped on every other event, and a skipped job upstream skips the jobs that
+    # depend on it, wheel_matrix included in the chain, unless the condition has a status function. No matrix (a push, or a night run with
+    # nothing new: wheel_matrix skipped) means no job
+    if: ${{ !cancelled() && github.event_name != 'push' && needs.wheel_matrix.result == 'success' }}
     strategy:
       fail-fast: false
       max-parallel: 10
