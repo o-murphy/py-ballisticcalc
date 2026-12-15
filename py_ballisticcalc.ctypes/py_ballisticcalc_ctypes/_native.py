@@ -58,9 +58,15 @@ def _check_library(G) -> None:
     for: the version rule (same major, library minor >= the bindings'), then the layout rule (the first
     BCLIBCFFI_LAYOUT_FIELD_COUNT values of BCLIBCFFI_get_layout equal sizeof/offsetof of the ctypes structures)."""
     _loader.check_abi_version(G.BCLIBCFFI_get_version(), G.BCLIBCFFI_ABI_VERSION_MAJOR, G.BCLIBCFFI_ABI_VERSION_MINOR)
-    count = G.BCLIBCFFI_get_layout(None, 0)
+    try:
+        get_layout = G.BCLIBCFFI_get_layout
+    except AttributeError:
+        raise ImportError(
+            "the bclibc_ffi library has no BCLIBCFFI_get_layout: it is older than C ABI v3 and cannot be used with this wrapper"
+        ) from None
+    count = get_layout(None, 0)
     table = (C.c_int32 * max(count, 0))()
-    G.BCLIBCFFI_get_layout(table, count)
+    get_layout(table, count)
     structs = [getattr(G, f"BCLIBCFFI_{name}") for name in _loader.LAYOUT_STRUCTS]
     _loader.check_layout(list(table), structs, G.BCLIBCFFI_LAYOUT_FIELD_COUNT)
 
@@ -561,6 +567,9 @@ class _NativeEngine(_ShotUpload):
         count = C.c_int32()
         reason = C.c_int32()
         err = G.BCLIBCFFI_Error()
+        flags = int(filter_flags)
+        if not -(2**31) <= flags < 2**31:  # exts types the argument `int` (C int32): OverflowError
+            raise OverflowError(f"filter_flags {flags} does not fit in a C int32")
         with self._lock:
             calc_step = self._upload(shot_info)
             status = G.BCLIBCFFI_engine_integrate(
@@ -568,7 +577,7 @@ class _NativeEngine(_ShotUpload):
                 range_limit_ft,
                 range_step_ft,
                 time_step,
-                int(filter_flags),
+                flags,
                 dense._handle if dense is not None else None,
                 C.byref(records),
                 C.byref(count),
@@ -794,7 +803,9 @@ class _AdaptiveEngine(_NativeEngine):
     def get_step_stats(self) -> tuple[int, int]:
         """(accepted, rejected) step counts of *this instance's* most recent `integrate()` call, snapshotted under the lock
         right after it returned (a reader on another thread sees the last completed run, not one in progress)."""
-        return self._last_accepted, self._last_rejected
+        with self._lock:
+            self._check_open()
+            return self._last_accepted, self._last_rejected
 
 
 class NativeEulerIntegrationEngine(_FixedEngine):

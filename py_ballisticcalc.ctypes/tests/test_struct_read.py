@@ -113,7 +113,7 @@ def test_integrate_raw_at(engine):
 def test_integrate_records(engine):
     """The many-records path reads a copy of the array through the same reader."""
     result = engine.integrate(create_5_56_mm_shot(), Distance.Meter(300), Distance.Meter(100))
-    assert len(result.trajectory) >= 3
+    assert len(result.records) >= 3
 
 
 def _shot_with_elevation():

@@ -156,6 +156,13 @@ def test_check_library_refuses_a_library_of_another_abi_major(G, monkeypatch):
         native._check_library(G)
 
 
+def test_check_library_turns_a_library_without_get_layout_into_import_error(G, monkeypatch):
+    """A library older than ABI v3 has no get_layout: an ImportError that says so, not an AttributeError."""
+    monkeypatch.delattr(G, "BCLIBCFFI_get_layout")
+    with pytest.raises(ImportError, match="get_layout"):
+        native._check_library(G)
+
+
 def test_check_library_skips_a_describe_build_before_the_tag(G, monkeypatch):
     monkeypatch.setattr(G, "BCLIBCFFI_get_version", lambda: b"2.2.1-124-g1a5b6a1")
     native._check_library(G)
@@ -606,6 +613,30 @@ def test_operations_after_close_are_an_error_not_a_use_after_free(G, spy):
     with pytest.raises(RuntimeError, match="closed"):
         eng.zero_angle(_shot(), Distance.Yard(100))
     assert "BCLIBCFFI_engine_integrate" not in spy.calls  # nothing reached the library with a destroyed handle
+
+
+def test_step_stats_after_close_is_an_error(G):
+    eng = _engine("NativeCashKarpIntegrationEngine")
+    eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50))
+    assert eng.get_step_stats()[0] > 0
+    eng.close()
+    with pytest.raises(RuntimeError, match="closed"):
+        eng.get_step_stats()
+
+
+@pytest.mark.parametrize("flags", [2**31, 2**40, -(2**31) - 1])
+def test_filter_flags_outside_int32_raise_overflow_error_like_exts(G, spy, flags):
+    """exts types the argument `int`: a value that does not fit is an OverflowError, not a wrapped flag."""
+    spy.wrap("BCLIBCFFI_engine_integrate")
+    eng = _engine()
+    with pytest.raises(OverflowError):
+        eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50), filter_flags=flags)
+    assert "BCLIBCFFI_engine_integrate" not in spy.calls
+
+
+def test_filter_flags_of_the_int32_range_are_accepted(G):
+    eng = _engine()
+    eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50), filter_flags=2**31 - 1)
 
 
 def test_the_finalizer_does_not_keep_the_engine_alive(G, spy):
