@@ -115,7 +115,7 @@ def _traj_values(v) -> TrajectoryData:
     distance._value = v[1] * 12
     distance._defined_units = _FOOT
     velocity = _obj_new(Velocity)
-    velocity._value = v[2] / 3.2808399
+    velocity._value = v[2] * 0.3048  # ft/s to m/s, exact foot (as TrajectoryData._new_fps)
     velocity._defined_units = _FPS
     height = _obj_new(Distance)
     height._value = v[4] * 12
