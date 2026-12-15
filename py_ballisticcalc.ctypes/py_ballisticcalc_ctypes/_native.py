@@ -524,3 +524,198 @@ class _ShotUpload(_EngineBase):
         if G.BCLIBCFFI_engine_set_shot(self._handle, C.byref(shot), C.byref(err)) != 0:
             raise_std_error(err)
         return step
+
+
+# ---------------------------------------------------------------- the engine: operations
+
+_NO_POINT = "Zero-angle fast path did not evaluate a trajectory point"
+
+
+class _NativeEngine(_ShotUpload):
+    """The operations of EngineProtocol, each one an engine_* call of the library under the engine lock."""
+
+    def _after_integrate(self) -> None:
+        """Runs under the lock right after a successful integrate (the adaptive engines snapshot their step statistics)."""
+
+    def integrate(
+        self, shot_info, max_range, dist_step=None, time_step=0.0, filter_flags=0, dense_output=False, **kwargs
+    ) -> HitResult:
+        """Integrates the trajectory for the given shot.
+
+        Args:
+            shot_info (Shot): The shot information.
+            max_range (Distance): Maximum range of the trajectory.
+            dist_step (Distance, optional): Distance step for recording RANGE TrajectoryData rows.
+            time_step (float, optional): Time step for recording trajectory data.
+            filter_flags (TrajFlag | int, optional): Flags to filter trajectory data.
+            dense_output (bool, optional): If True, HitResult saves the accepted steps (BaseTrajData) for interpolation.
+
+        Returns:
+            HitResult: Object for describing the trajectory.
+        """
+        G = _G if _LIB is not None else (_load_library() and _G)
+        range_limit_ft = max_range._feet
+        range_step_ft = dist_step._feet if dist_step is not None else range_limit_ft
+        dense = NativeBaseTrajSeq() if dense_output else None
+        records = C.POINTER(G.BCLIBCFFI_TrajectoryData)()
+        count = C.c_int32()
+        reason = C.c_int32()
+        err = G.BCLIBCFFI_Error()
+        with self._lock:
+            calc_step = self._upload(shot_info)
+            status = G.BCLIBCFFI_engine_integrate(
+                self._handle,
+                range_limit_ft,
+                range_step_ft,
+                time_step,
+                int(filter_flags),
+                dense._handle if dense is not None else None,
+                C.byref(records),
+                C.byref(count),
+                C.byref(reason),
+                C.byref(err),
+            )
+            if status == 0:
+                # the rows are the engine's until its next integrate: copy them before the lock is released
+                rows = _copy_records(records, count.value)
+                self._after_integrate()
+        if status != 0:
+            raise_engine_error(err)
+        trajectory = [_traj_values(v) for v in _TRAJ_FMT.iter_unpack(rows)]
+        termination_reason = _range_error_for_reason(reason.value, trajectory)
+        props = ShotProps.from_shot(shot_info)
+        props.filter_flags = filter_flags
+        props.calc_step = calc_step  # Add missing calc_step attribute
+        return HitResult(props, trajectory, dense, filter_flags != TrajFlag.NONE, termination_reason)
+
+    def integrate_raw_at(self, shot_info, key_attribute: str, target_value: float):
+        """Integrates until `key_attribute` ('time', 'mach', 'position.x', ...) reaches `target_value` and returns the
+        interpolated (BaseTrajData, TrajectoryData). Raises InterceptionError (with the last valid point) if it never does."""
+        key = _attribute_to_key(key_attribute)
+        err = _G.BCLIBCFFI_Error()
+        raw = _G.BCLIBCFFI_BaseTrajData()
+        full = _G.BCLIBCFFI_TrajectoryData()
+        with self._lock:
+            self._upload(shot_info)
+            status = _G.BCLIBCFFI_engine_integrate_at(
+                self._handle, key, target_value, C.byref(raw), C.byref(full), C.byref(err)
+            )
+        if status != 0:
+            raise_engine_error(err)
+        return _base_data(raw), _traj(full)
+
+    integrate_at = integrate_raw_at
+
+    def find_apex(self, shot_info) -> TrajectoryData:
+        """The trajectory data at the apex, where the vertical velocity goes from positive to negative."""
+        err = _G.BCLIBCFFI_Error()
+        apex = _G.BCLIBCFFI_BaseTrajData()
+        full = _G.BCLIBCFFI_TrajectoryData()
+        with self._lock:
+            self._upload(shot_info)
+            if _G.BCLIBCFFI_engine_find_apex(self._handle, C.byref(apex), C.byref(err)) != 0:
+                raise_engine_error(err)
+            status = _G.BCLIBCFFI_engine_trajectory_data_from_base(
+                self._handle, C.byref(apex), int(TrajFlag.APEX), C.byref(full), C.byref(err)
+            )
+            if status != 0:
+                raise_std_error(err)
+        return _traj(full)
+
+    def find_max_range(self, shot_info, angle_bracket_deg=(0, 90)):
+        """The maximum slant range along shot_info.look_angle and the launch angle to reach it: (Distance, Angular)."""
+        err = _G.BCLIBCFFI_Error()
+        result = _G.BCLIBCFFI_MaxRangeResult()
+        low, high = float(angle_bracket_deg[0]), float(angle_bracket_deg[1])
+        with self._lock:
+            self._upload(shot_info)
+            status = _G.BCLIBCFFI_engine_find_max_range(
+                self._handle, low, high, self.APEX_IS_MAX_RANGE_RADIANS, C.byref(result), C.byref(err)
+            )
+        if status != 0:
+            raise_engine_error(err)
+        return Distance.Foot(result.max_range_ft), Angular.Radian(result.angle_at_max_rad)
+
+    def _angle(self, shot_info, call, distance, *extra) -> Angular:
+        err = _G.BCLIBCFFI_Error()
+        out = C.c_double()
+        with self._lock:
+            self._upload(shot_info)
+            status = call(
+                self._handle,
+                distance._feet,
+                *extra,
+                self.APEX_IS_MAX_RANGE_RADIANS,
+                self.ALLOWED_ZERO_ERROR_FEET,
+                C.byref(out),
+                C.byref(err),
+            )
+        if status != 0:
+            raise_engine_error(err)
+        return Angular.Radian(out.value)
+
+    def zero_angle(self, shot_info, distance) -> Angular:
+        """The barrel elevation that hits the sight line at `distance` (Newton's method, Ridder's as the fallback)."""
+        return self._angle(shot_info, _G.BCLIBCFFI_engine_zero_angle_with_fallback, distance)
+
+    def find_zero_angle(self, shot_info, distance, lofted: bool = False) -> Angular:
+        """The barrel elevation for `distance` by Ridder's method; `lofted` selects the high arc."""
+        return self._angle(shot_info, _G.BCLIBCFFI_engine_find_zero_angle, distance, 1 if lofted else 0)
+
+    def _point(self, shot_info, call, distance, *extra):
+        err = _G.BCLIBCFFI_Error()
+        result = _G.BCLIBCFFI_ZeroPointResult()
+        with self._lock:
+            self._upload(shot_info)
+            status = call(
+                self._handle,
+                distance._feet,
+                *extra,
+                self.APEX_IS_MAX_RANGE_RADIANS,
+                self.ALLOWED_ZERO_ERROR_FEET,
+                C.byref(result),
+                C.byref(err),
+            )
+            point = result.has_point
+            angle = result.angle_rad
+            row = _traj(result.point) if status == 0 and point else None
+        if status != 0:
+            raise_engine_error(err)
+        if not point:  # a fast path (a close target, a vertical shot, ...): the angle is valid, there is no point
+            raise SolverRuntimeError(_NO_POINT)
+        return Angular.Radian(angle), row
+
+    def zero_point(self, shot_info, distance):
+        """The zero angle and the trajectory point it was determined at: (Angular, TrajectoryData)."""
+        return self._point(shot_info, _G.BCLIBCFFI_engine_zero_point_with_fallback, distance)
+
+    def find_zero_point(self, shot_info, distance, lofted: bool = False):
+        """Ridder's method, with the terminal RANGE point of the successful iteration: (Angular, TrajectoryData)."""
+        return self._point(shot_info, _G.BCLIBCFFI_engine_find_zero_point, distance, 1 if lofted else 0)
+
+    def error_at_distance(self, shot_info, angle_rad: float, target_x_ft: float, target_y_ft: float):
+        """The miss, in feet, of a shot at barrel elevation `angle_rad` against a target at (x, y): (error_ft, BaseTrajData
+        of the hit). Not part of EngineProtocol; the search operations are built on it."""
+        err = _G.BCLIBCFFI_Error()
+        error = C.c_double()
+        hit = _G.BCLIBCFFI_BaseTrajData()
+        with self._lock:
+            self._upload(shot_info)
+            status = _G.BCLIBCFFI_engine_error_at_distance(
+                self._handle, angle_rad, target_x_ft, target_y_ft, C.byref(error), C.byref(hit), C.byref(err)
+            )
+        if status != 0:
+            raise_engine_error(err)
+        return error.value, _base_data(hit)
+
+    def range_for_angle(self, shot_info, angle_rad: float) -> Distance:
+        """The slant range of a shot at barrel elevation `angle_rad` (a non-finite integration is an error). Not part of
+        EngineProtocol."""
+        err = _G.BCLIBCFFI_Error()
+        out = C.c_double()
+        with self._lock:
+            self._upload(shot_info)
+            status = _G.BCLIBCFFI_engine_range_for_angle(self._handle, angle_rad, C.byref(out), C.byref(err))
+        if status != 0:
+            raise_engine_error(err)
+        return Distance.Foot(out.value)
