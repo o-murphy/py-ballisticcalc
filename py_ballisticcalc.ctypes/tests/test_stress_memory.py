@@ -9,7 +9,6 @@ Besides the memory, the test counts the native calls: every engine that was crea
 from __future__ import annotations
 
 import gc
-import resource
 import tracemalloc
 
 import pytest
@@ -21,6 +20,8 @@ from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.trajectory_data import TrajFlag
 from py_ballisticcalc.unit import Distance, Velocity
+
+resource = pytest.importorskip("resource")  # POSIX only: the memory stress test is skipped on Windows
 
 native = lazy("py_ballisticcalc_ctypes._native")
 

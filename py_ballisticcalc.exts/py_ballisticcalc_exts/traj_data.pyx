@@ -43,7 +43,7 @@ __all__ = ('CythonizedBaseTrajSeq', 'CythonizedBaseTrajData')
 check_abi_version(BCLIBCFFI_get_version())
 
 
-cdef inline int32_t _index_to_c(Py_ssize_t idx):
+cdef inline int32_t _index_to_c(long long idx):
     """An index as the C ABI takes it. A sequence holds fewer than 2**31 steps (an ABI count is 32 bits), so an index
     outside
     the 32-bit range is out of bounds like any other: it is clamped to the nearest 32-bit value, and the library answers
@@ -104,14 +104,14 @@ cdef class CythonizedBaseTrajSeq:
 
     def __getitem__(self, idx: int) -> CythonizedBaseTrajData:
         """Return CythonizedBaseTrajData for the given index.  Supports negative indices."""
-        cdef Py_ssize_t _i = <Py_ssize_t>idx
+        cdef long long _i = <long long>idx
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
         cdef BCLIBCFFI_Error err
         if BCLIBCFFI_traj_seq_get(self._this, _index_to_c(_i), &out._this, &err) != 0:
             raise_std_error(&err)
         return out
 
-    def interpolate_at(self, Py_ssize_t idx, str key_attribute, double key_value):
+    def interpolate_at(self, long long idx, str key_attribute, double key_value):
         """Interpolate using points (idx-1, idx, idx+1) keyed by key_attribute at key_value."""
         cdef int32_t key_kind = _attribute_to_key(key_attribute)
         cdef CythonizedBaseTrajData out = CythonizedBaseTrajData()
