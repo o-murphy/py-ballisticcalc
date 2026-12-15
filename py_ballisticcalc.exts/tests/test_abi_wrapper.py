@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from py_ballisticcalc.drag_model import DragDataPoint, DragModel
@@ -176,6 +178,7 @@ def _fingerprint(rows):
     return tuple((r.time, r.distance.raw_value, r.height.raw_value, r.velocity.raw_value) for r in rows)
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="no threads in Pyodide")
 @pytest.mark.parametrize("engine_cls_name", ["CythonizedRK4IntegrationEngine", "CythonizedDormandPrinceIntegrationEngine"])
 def test_two_threads_one_engine_give_single_thread_results(engine_cls_name):
     """The engine descriptor and the wrapper's scratch buffers are guarded by a per-engine lock.

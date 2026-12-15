@@ -11,6 +11,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import math
+import sys
 import threading
 
 import pytest
@@ -484,6 +485,7 @@ def test_dense_trajectory_outlives_the_next_integrate():
 # ---- one engine shared by threads --------------------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="no threads in Pyodide")
 @pytest.mark.parametrize("name", ["NativeRK4IntegrationEngine", "NativeDormandPrinceIntegrationEngine"])
 def test_two_threads_one_engine_never_overlap_native_calls(G, spy, name):
     """Every operation of one engine object is serialised by its lock: no two native calls on one handle run at once."""
@@ -527,6 +529,7 @@ def test_two_threads_one_engine_never_overlap_native_calls(G, spy, name):
     assert spy.max_per_handle == 1
 
 
+@pytest.mark.skipif(sys.platform == "emscripten", reason="no threads in Pyodide")
 def test_two_threads_two_engines_do_run_in_parallel(G, spy):
     """The lock is per engine, not global: this is also what shows that the test above can see an overlap."""
     gate = threading.Barrier(2, timeout=10)
