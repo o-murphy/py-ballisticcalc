@@ -582,12 +582,14 @@ def test_engine_handle_is_destroyed_once_on_collection(G, spy):
     assert spy.created == 1 and spy.destroyed == []
     finalizer = eng._finalizer
     assert finalizer.alive
+    ours = ctypes.cast(finalizer.peek()[2][0], ctypes.c_void_p).value  # the handle of this engine
     del eng
     gc.collect()
     assert not finalizer.alive
-    assert len(spy.destroyed) == 1 and spy.destroyed[0] is not None
+    # other engines of earlier tests may be finalised in the same collection (GraalPy collects lazily): only ours counts
+    assert spy.destroyed.count(ours) == 1
     gc.collect()
-    assert len(spy.destroyed) == 1  # never twice
+    assert spy.destroyed.count(ours) == 1  # never twice
 
 
 def test_close_destroys_once_and_is_idempotent(G, spy):
