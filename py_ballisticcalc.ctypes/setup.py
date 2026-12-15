@@ -173,7 +173,13 @@ def _compile_and_link(out_dir: Path) -> Path:
             # (-O, -fPIC, -fwasm-exceptions, -sSUPPORT_LONGJMP=wasm) in CFLAGS/CXXFLAGS/LDFLAGS, which are kept above; there is
             # no version script or strip for wasm-ld, and the C++ runtime goes into the module
             lib_name = "libbclibc_ffi.so"
-            compile_args = ["-std=c++17", "-fno-exceptions", "-fno-rtti", "-ffp-contract=off", "-fPIC"]  # wasm has no FMA, no x87
+            compile_args = [
+                "-std=c++17",
+                "-fno-exceptions",
+                "-fno-rtti",
+                "-ffp-contract=off",
+                "-fPIC",
+            ]  # wasm has no FMA, no x87
             link_args = ["-sSIDE_MODULE=1"]
         elif kind == "macos":
             lib_name = "libbclibc_ffi.dylib"
