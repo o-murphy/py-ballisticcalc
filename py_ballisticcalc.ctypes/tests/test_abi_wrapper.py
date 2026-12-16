@@ -578,6 +578,7 @@ def test_the_engine_lock_is_not_reentrant_and_is_released_after_an_error(G):
 # ---- engine lifetime -------------------------------------------------------------------------------------------------------
 
 
+@pytest.mark.skipif(sys.implementation.name == "graalpy", reason="GraalPy does not finalise on gc.collect() deterministically")
 def test_engine_handle_is_destroyed_once_on_collection(G, spy):
     spy.count_lifecycle()
     eng = _engine()
