@@ -645,6 +645,7 @@ def test_filter_flags_of_the_int32_range_are_accepted(G):
     eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50), filter_flags=2**31 - 1)
 
 
+@pytest.mark.skipif(sys.implementation.name == "graalpy", reason="GraalPy does not finalise on gc.collect() deterministically")
 def test_the_finalizer_does_not_keep_the_engine_alive(G, spy):
     import weakref
 
