@@ -62,6 +62,7 @@ class Spy:
         self.calls: dict[str, int] = {}
         self.created = 0
         self._dead: set[int | None] = set()  # addresses of destroyed engines not yet reused by a create
+        self._live: set[int | None] = set()  # addresses of engines created while counting and not destroyed yet
         self.destroyed: list[int] = []
         self._mutex = threading.Lock()
         self._active_per_handle: dict[int, int] = {}
@@ -110,14 +111,18 @@ class Spy:
             status = create(out, err)
             if status == 0:
                 self.created += 1
-                self._dead.discard(
-                    handle_of(getattr(out, "_obj", None))
-                )  # malloc reuses the address of a destroyed engine
+                address = handle_of(getattr(out, "_obj", None))
+                self._dead.discard(address)  # malloc reuses the address of a destroyed engine
+                self._live.add(address)
             return status
 
         def spy_destroy(handle):
             address = handle_of(handle)
+            if address not in self._live and address not in self._dead:
+                # an engine of an earlier test, finalised late (GraalPy collects lazily): not part of this test's count
+                return destroy(handle)
             again = address in self._dead
+            self._live.discard(address)
             self._dead.add(address)
             self.destroyed.append(address)
             if again:
