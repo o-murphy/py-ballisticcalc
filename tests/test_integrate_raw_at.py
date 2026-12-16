@@ -32,6 +32,7 @@ from py_ballisticcalc import (
 from py_ballisticcalc.engines.base_engine import RAW_KEY_GETTERS
 from py_ballisticcalc.trajectory_data import BaseTrajData, TrajectoryData, TrajectoryStep
 from py_ballisticcalc.unit import Angular, Distance, Velocity, Weight
+from tests.engine_kinds import is_native_engine, is_tiny_engine
 
 pytestmark = pytest.mark.engine
 
@@ -39,11 +40,11 @@ KEYS = tuple(RAW_KEY_GETTERS)
 
 
 def _is_cython(engine) -> bool:
-    return engine.__module__.startswith("py_ballisticcalc_exts")
+    return is_native_engine(engine)
 
 
 def _is_tiny(engine) -> bool:
-    return engine.__module__.startswith("tiny_bclibc")
+    return is_tiny_engine(engine)
 
 
 def _skip_if_tiny(engine) -> None:

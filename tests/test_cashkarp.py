@@ -13,6 +13,7 @@ import pytest
 
 from py_ballisticcalc import Ammo, Atmo, DragModel, Shot, TableG7, TrajFlag, Weapon
 from py_ballisticcalc.unit import Angular, Distance, Velocity
+from tests.engine_kinds import is_native_family, native_namespace
 
 
 def _shot() -> Shot:
@@ -37,20 +38,12 @@ def _integrate(engine, shot: Shot):
 class TestCashKarp:
     @pytest.fixture(autouse=True)
     def _require_cashkarp_engine(self, loaded_engine_instance):
-        if (
-            loaded_engine_instance.__module__ != "py_ballisticcalc_exts.engines"
-            or loaded_engine_instance.__name__ != "CythonizedCashKarpIntegrationEngine"
-        ):
-            pytest.skip(
-                "Cash-Karp-specific test; run with "
-                "--engine=py_ballisticcalc_exts.engines:CythonizedCashKarpIntegrationEngine"
-            )
+        if not is_native_family(loaded_engine_instance, "CashKarp"):
+            pytest.skip("Cash-Karp-specific test; run with --engine=cython+rkck or --engine=ctypes+rkck")
         # Only import once --engine has already proven this module loadable
         # (loaded_engine_instance succeeded), never as this file's own
         # collection-time skip condition.
-        import py_ballisticcalc_exts as exts
-
-        self.exts = exts
+        self.exts = native_namespace(loaded_engine_instance)
 
     def test_cashkarp_tolerance_controls_adaptive_step_count(self):
         """Tighter Cash-Karp rtol must require more accepted adaptive intervals."""

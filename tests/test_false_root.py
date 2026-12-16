@@ -23,6 +23,7 @@ from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.trajectory_data import TrajFlag
 from py_ballisticcalc.unit import *
+from tests.engine_kinds import is_native_engine, is_tiny_engine
 
 pytestmark = pytest.mark.engine
 
@@ -70,7 +71,7 @@ CROSS_WIND = ((5.0, 90.0, 3000.0),)
 @pytest.mark.parametrize("method", ("find_zero_angle", "find_zero_point"))
 def test_lofted_zero_at_a_discontinuity_raises(request, loaded_engine_instance, method):
     """The only sign change of the lofted bracket is the jump: ZeroFindingError, not an angle that misses by 1300 ft."""
-    if _kind(loaded_engine_instance) == "other" and not (getattr(loaded_engine_instance, "__module__", "") or "").startswith(("py_ballisticcalc_exts", "tiny_bclibc")):
+    if _kind(loaded_engine_instance) == "other" and not (is_native_engine(loaded_engine_instance) or is_tiny_engine(loaded_engine_instance)):
         pytest.skip("unknown engine")
     if getattr(loaded_engine_instance, "__module__", "").startswith("tiny_bclibc"):
         pytest.skip("tiny_bclibc has no lofted search")

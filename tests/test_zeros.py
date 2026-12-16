@@ -18,6 +18,7 @@ from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.trajectory_data import TrajFlag
 from py_ballisticcalc.unit import *
+from tests.engine_kinds import is_native_engine
 from tests.fixtures_and_helpers import create_5_56_mm_shot, create_23_mm_shot
 
 pytestmark = pytest.mark.engine
@@ -236,8 +237,7 @@ def test_aim_corrections_match_fired_trajectory_at_100m_steps(loaded_engine_inst
     has no independent horizontal-hold input.
     """
     calc = Calculator(engine=loaded_engine_instance)
-    engine_module = type(calc._engine_instance).__module__
-    if not engine_module.startswith("py_ballisticcalc_exts."):
+    if not is_native_engine(type(calc._engine_instance)):
         pytest.skip("100 m to 3 km aim regression is exercised by Cython engines")
 
     zero, shot = create_ukrop_338lm_shots()
