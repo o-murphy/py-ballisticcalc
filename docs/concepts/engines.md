@@ -55,8 +55,9 @@ just the Cython engines directly.
 * For maximum speed use the [`cython+rk4`][py_ballisticcalc_exts.CythonizedRK4IntegrationEngine] (or one of the adaptive engines — [`cython+rkck`][py_ballisticcalc_exts.CythonizedCashKarpIntegrationEngine], [`cython+dopri`][py_ballisticcalc_exts.CythonizedDormandPrinceIntegrationEngine], [`cython+tsitouras`][py_ballisticcalc_exts.CythonizedTsitourasIntegrationEngine] — for repeated/zero-finding-heavy workloads; they measure in the same performance class as each other, so pick by compatibility/controller preference, not expected speed — see below).
 
 Engines are addressed as `<engine>+<method>` (or `<engine>.<method>`), where `<engine>` is the backend group
-(`python`, `cython`, `scipy`) and `<method>` the integration method: `python+euler`, `python+rk4`, `python+verlet`,
-`cython+euler`, `cython+rk4`, `cython+verlet`, `cython+rkck`, `cython+dopri`, `cython+tsitouras`,
+(`python`, `cython`, `ctypes`, `scipy`) and `<method>` the integration method: `python+euler`, `python+rk4`, `python+verlet`,
+`cython+euler`, `cython+rk4`, `cython+verlet`, `cython+rkck`, `cython+dopri`, `cython+tsitouras` (the same six as `ctypes+<method>`
+when the `[ctypes]` package is installed instead of `[exts]`),
 `scipy+rk23`, `scipy+rk45`, `scipy+dop853`, `scipy+radau`, `scipy+bdf`, `scipy+lsoda`.
 The old flat names (`rk4_engine`, `cythonized_rk4_engine`, `scipy_engine`, ...) still work but are **deprecated**
 and emit a `DeprecationWarning`.
@@ -87,6 +88,12 @@ Cythonized engines are compiled for maximum performance.  Include the `[exts]` o
 The compiled engines are a wrapper over the C ABI of the `bclibc` core (see [Cython Notes](../internals/cython.md#the-wrapper-over-the-c-abi)).
 One engine object may be shared between threads: each operation takes a per-engine lock, so calls on the same engine run one at a time
 (use one engine per thread for parallel work). A `DEFAULT_TIME_STEP` of 0 or less raises `ValueError` (NaN raises `SolverRuntimeError`).
+Where the Cython extensions are not available (PyPy, GraalPy, ppc64le, s390x, riscv64), or as an alternative to them, the same
+engines come from the `[ctypes]` option (a shared library loaded through `ctypes`; see
+[`py_ballisticcalc.ctypes`](https://github.com/o-murphy/py-ballisticcalc/tree/master/py_ballisticcalc.ctypes)). They are named
+`ctypes+euler`, `ctypes+rk4`, `ctypes+verlet`, `ctypes+rkck`, `ctypes+dopri` and `ctypes+tsitouras`, so the code asks for them by their own
+name (`Calculator(engine="ctypes+dopri")`) and both packages can be installed. `[native]` installs one of the two for the interpreter and
+the machine.
 
 ## Adaptive integration
 

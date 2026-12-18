@@ -26,6 +26,7 @@ from py_ballisticcalc.munition import Ammo, Weapon
 from py_ballisticcalc.shot import Shot
 from py_ballisticcalc.trajectory_data import TrajFlag
 from py_ballisticcalc.unit import *
+from tests.engine_kinds import is_native_engine
 from tests.time_bound import run_with_time_bound
 
 pytestmark = pytest.mark.engine
@@ -245,7 +246,7 @@ def test_unchanged_results(loaded_engine_instance):
     recorded = GUARD.get(key)
     if recorded is None:
         # a native engine whose class moved to another module (the C ABI exts did that once) must not drop out of the guard silently
-        if loaded_engine_instance.__module__.startswith("py_ballisticcalc_exts."):
+        if is_native_engine(loaded_engine_instance):
             pytest.fail(f"no values recorded for the native engine {key}: rekey tests/zero_downhill_guard.py")
         pytest.skip(f"no values recorded for {key}")
     calc = Calculator(engine=loaded_engine_instance)

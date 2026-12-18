@@ -10,6 +10,7 @@ import pytest
 
 from py_ballisticcalc import Ammo, Atmo, DragModel, Shot, TableG7, TrajFlag, Weapon, Wind
 from py_ballisticcalc.unit import Angular, Distance, Velocity
+from tests.engine_kinds import is_native_family, native_namespace
 
 
 def _shot():
@@ -27,11 +28,9 @@ def _integrate(engine):
 class TestTsitouras:
     @pytest.fixture(autouse=True)
     def _require_tsitouras(self, loaded_engine_instance):
-        if (loaded_engine_instance.__module__ != "py_ballisticcalc_exts.engines"
-                or loaded_engine_instance.__name__ != "CythonizedTsitourasIntegrationEngine"):
-            pytest.skip("Tsitouras-specific test; run with --engine=cython+tsitouras")
-        import py_ballisticcalc_exts as exts
-        self.exts = exts
+        if not is_native_family(loaded_engine_instance, "Tsitouras"):
+            pytest.skip("Tsitouras-specific test; run with --engine=cython+tsitouras or --engine=ctypes+tsitouras")
+        self.exts = native_namespace(loaded_engine_instance)
 
     def test_public_api_defaults_and_round_trip(self):
         engine = self.exts.CythonizedTsitourasIntegrationEngine({

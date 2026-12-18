@@ -10,6 +10,11 @@ import pytest
 
 SETUP = Path(__file__).resolve().parents[1] / "setup.py"
 
+# setup.py is in a source checkout only: a built wheel is tested from copies of tests/ (cibuildwheel test-sources), where
+# `parents[1]` is not the project folder. There is nothing to read there, and the wheel is not what this test checks.
+if not SETUP.is_file():
+    pytest.skip("setup.py is not next to tests/ (not a source checkout)", allow_module_level=True)
+
 
 def _load():
     tree = ast.parse(SETUP.read_text())

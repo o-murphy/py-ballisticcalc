@@ -17,7 +17,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   compatible signatures, and pins the `find_apex` and `find_max_range` error contract common to the engines.
 - `EngineProtocol` gains `find_apex(shot_info)`, `find_max_range(shot_info, angle_bracket_deg=(0, 90))` and
   `integrate_raw_at(shot_info, key_attribute, target_value)` (see the **Breaking** note under Changed).
+- `py_ballisticcalc.ctypes`: the bclibc engines (`ctypes+*`) through ctypes: the only backend where the Cython extensions do not
+  work (PyPy and GraalPy: the Cython extension does not build on PyPy, and on GraalPy it builds but crashes on import) and on the
+  architectures they are not built for (ppc64le, s390x, riscv64); on the others (CPython on Linux, macOS, Windows incl. x86 and ARM64,
+  Android, Pyodide) it is the second variant next to Cython. iOS is not built (an iOS app builder turns the `.so` of a wheel into a framework and leaves a `.fwork`
+  marker, which `ctypes` does not read; not tried; the Cython wheels are built for iOS). The package ships the `bclibc_ffi` shared library (a C ABI,
+  no dependency on the interpreter; the bclibc core is compiled into it, where the Cython modules each have their own copy), so there is
+  one `py3-none-<platform>` wheel per platform for every Python: `manylinux` (glibc 2.17 on x86_64, aarch64, ppc64le and s390x, 2.31 on
+  armv7l, 2.38 on riscv64; built in `manylinux_2_28`), `musllinux_1_2`, macOS, Windows, Android and Pyodide (its platform tag names the
+  Pyodide ABI, `pyemscripten_*`: one wheel for each of Python 3.13, 3.14 and 3.15). The library and the ctypes bindings are built
+  from the one bclibc submodule (`_bclibc.py` stages the sources for an sdist or a container build); the bindings (`_native_gen.py`)
+  are made by ctypesgen, a development dependency, with `regenerate_bindings.py`, and a test fails when they are out of date. A guard
+  checks that the version matches the main package's. `setup.py` compiles the sources in parallel (`PY_BALLISTICCALC_BUILD_JOBS`, the
+  number of CPUs by default; 8.4 s with one job, 3.2 s with four) and an sdist never carries a library left in the package by an earlier
+  wheel build. On the benchmark (Linux x86-64, CPython 3.13, Dormand-Prince) a full
+  trajectory takes about 5-20% longer than with the Cython engine.
+- Classifiers of the three packages: license (LGPLv3), audience, topic (Physics), `Typing :: Typed`; PyPy and GraalPy for the core; the languages (C++, Cython),
+  the operating systems the wheels are built for, and free-threading (3 - Stable) for the extensions and the ctypes package.
+- `py_ballisticcalc.ctypes` registers the engines as entry points of the `py_ballisticcalc.engines.ctypes` group (`ctypes+euler`, `rk4`, `verlet`, `rkck`, `dopri`, `tsitouras`: the Cython ones keep `cython+<method>`, so both packages can be installed) and
+  refuses a library that does not match the bindings' bclibc version; the main test suite passes on CPython, PyPy and GraalPy.
+- Extras: `ctypes` (the ctypes package) next to `exts` (Cython) is an explicit choice of the backend; `native` picks one of
+  them by environment markers (`exts` on CPython, `ctypes` on PyPy, GraalPy, ppc64le, s390x and riscv64).
 
+- API documentation of the ctypes engines: the six `Native*IntegrationEngine` classes and their public methods have docstrings and are in
+  `docs/api/calculator/engines.md` (`py_ballisticcalc.ctypes` is in the `paths` of mkdocstrings in `mkdocs.yml`); `docs/install.md`
+  and the engine pages describe the `ctypes` and `native` extras.
 ### Changed
 - **The cythonized engines are a thin wrapper over the bclibc C ABI v3 (`py_ballisticcalc.exts`).** `CythonizedBaseIntegrationEngine`, the
   six engine classes and `CythonizedBaseTrajSeq` hold opaque `BCLIBCFFI_Engine *` / `BCLIBCFFI_TrajSeq *` handles and bind only the public
@@ -229,30 +253,63 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   close-target zero fix above; this also takes the `bclibc` changes since 2.1.0 (2.2.0 / 2.2.1: C ABI additions and fixed-step
   statistics in the FFI).
 
+- `py_ballisticcalc.exts`: the Cython engines build `TrajectoryData` through `tuple.__new__`, with the unit objects created inline and the
+  `TrajFlag` objects looked up in a dict, instead of the Python `__new__` with sixteen keyword arguments and ten calls of
+  `TrajectoryData._new_feet` and the like (8.7 → 3.4 µs for three records, Linux x86-64, CPython 3.13; the ctypes engines do the same).
+
 ### CI
-- `.github/workflows/cibuildwheel-reusable.yml`: builds the exts wheels with cibuildwheel, tests each of them on its own
+- `coverage.yml` measures the ctypes engines too: a `test-ctypes` job runs the main suite and `py_ballisticcalc.ctypes/tests` on each of the
+  six ctypes engines (the package installed editable, so the report maps to the files of the repository), and the `merge` job combines
+  their data with that of the pure-Python, SciPy and Cython engines into the one report that goes to Codecov. `.coveragerc` lists the
+  package and leaves out the generated bindings (`_ctypesgen`); the C++ library itself is not line-traced.
+- cibuildwheel 4.2.1 → 4.3.0 in `cibuildwheel-reusable.yml` (it knows GraalPy 3.13, `gp313_253`).
+- `cibuildwheel-reusable.yml` has a `project` input (`py_ballisticcalc.exts` by default, or `py_ballisticcalc.ctypes`) and stages the
+  bclibc sources into a package that needs them. `tests-ctypes.yml` builds and tests the ctypes package the way
+  `tests-exts.yml` does the Cython one: a pull request runs the full matrix, a push to a branch runs one
+  Linux x86-64 job (CPython 3.11, glibc), without the Cython jobs. The QEMU jobs (ppc64le, s390x, riscv64: an hour or more each, over 90% of it
+  the tests) build the wheel and run a smoke test for a pull request (one Python, `ctypes+rk4` and `ctypes+dopri`, the `smoke` of their entries in
+  `.github/matrices.yml`: about ten minutes); their whole tests are run by hand (`workflow_dispatch`, the input `qemu`) and by a nightly schedule,
+  which is skipped when nothing the workflow tests has changed since its last successful run (`.github/scripts/changed_since_last_run.py`).
+  `cibuildwheel-reusable.yml` has a `test_command` input (`CIBW_TEST_COMMAND`) for it. The full matrix: Linux x86_64, i686, aarch64 and armv7l (glibc, musl), ppc64le, s390x and riscv64 (QEMU, a job each), macOS
+  arm64 (universal2) and Intel, Windows x64, x86 and ARM64, Android (x86-64 emulator; the arm64 wheel is built, not run), Pyodide, PyPy
+  (`pp3*`) and GraalPy. One CPython builds the `py3-none` wheel of a platform and every other Python only tests it. GraalPy has a job of
+  its own on each platform: GraalPy 3.13 (`gp313_253`) on Linux, Windows and macOS arm64 (there is no macOS Intel build), GraalPy 3.12
+  (`gp312_250`) on Linux only (its ssl module does not work on macOS, and its tests hang on Windows); it builds with the plain
+  `build` frontend (uv and GraalPy are incompatible) and on Windows runs the tests without pytest-xdist.
+- `.github/workflows/cibuildwheel-reusable.yml`: builds the wheels of one package (`project`) with cibuildwheel, tests each of them on its own
   platform and uploads them as a named artifact. Runs by hand (`workflow_dispatch`) or is called (`workflow_call`) with
   `build`, `skip` and `test_skip` (`CIBW_BUILD`, `CIBW_SKIP`, `CIBW_TEST_SKIP`, several selectors separated by commas),
-  `platform`, `archs`, `version` / `no_local_version`, `artifact_name` and `retention_days`. The test environment is the
-  `test` dependency group of `py_ballisticcalc.exts/pyproject.toml` (`test-noscipy` where PyPI has no scipy wheel, picked by
+  `os`, `project`, `platform`, `archs`, `timeout_minutes`, `version` / `no_local_version`, `artifact_name` and `retention_days`. The test
+  environment is the `test` dependency group of the package's `pyproject.toml` (`test-noscipy` where PyPI has no scipy wheel, picked by
   `[[tool.cibuildwheel.overrides]]`).
+- The cibuildwheel matrices (the Cython tests, the ctypes tests, the Cython release) are in one file, `.github/matrices.yml`, not in each
+  workflow: a `wheel_matrix` job of `tests-exts.yml`, `tests-ctypes.yml` and `pypi-publish.yml` reads its matrix (`exts-tests`, `ctypes`, `exts-release`) with
+  `.github/actions/wheel-matrix` and gives it to `strategy.matrix`. `.github/scripts/wheel_matrix.py` checks the entries (a missing or
+  unknown field, a wrong type, an `artifact_key` used twice), which `actionlint` cannot do for a matrix it does not see.
+- The tests of each package (`py_ballisticcalc.exts/tests`, `py_ballisticcalc.ctypes/tests`) run in every cibuildwheel job through
+  `test-sources` in its `pyproject.toml`: `cibw_run_engines.py` runs them in the session of every engine, after the core suite. The runner's group argument is `cython` for exts and `ctypes` for ctypes, and a wheel whose group registered no engine is a failure.
 - `.github/scripts/cibw_run_engines.py` runs the engines one after another, found from the entry points (no probe); the
   arguments pick groups (`cython`, `python`, `scipy`) or engines (`python+rk4`). cibuildwheel tests the `cython` group. On
   Pyodide, iOS and Android, where there is no subprocess (`sys.executable` is empty on Android), the sessions run in this
   process.
-- `.github/workflows/cibuildwheel-tests.yml`: every pull request builds the exts wheels and tests the Cython engines on
+- `.github/workflows/tests-exts.yml`: every pull request builds the exts wheels and tests the Cython engines on
   each of them, on its own platform (Linux x86-64 / i686 / aarch64 / armv7l, Windows x64 / x86 / ARM64, macOS arm64 /
   universal2 / Intel, the iOS simulators, Android x86-64, Pyodide). The arm64 Android wheel (no emulator) and the iOS device
-  wheel are built without tests. A push to a branch runs one Linux job.
+  wheel are built without tests. A push to a branch runs one Linux job. The iOS simulator jobs (20 minutes or more each, mostly the tests) build
+  the wheels, the device one too, and run a smoke test for a pull request (CPython 3.13, `cython+rk4` and `cython+dopri`, the `smoke` of their entries in
+  `.github/matrices.yml`); their whole tests are run by hand (`workflow_dispatch`, the input `ios`) and by a nightly schedule, which is skipped when
+  nothing the workflow tests has changed since its last successful run, as the QEMU jobs of `tests-ctypes.yml` are.
 - `.github/workflows/pure-engines-reusable.yml`: the pure-Python and SciPy engines do not depend on the wheel and take
   minutes each, so they run on the core wheel (built once by a `core-wheel` job and shared as an artifact), once for each
   of Python 3.11, 3.14t and 3.15t on Linux, and `python+rk4` with the SciPy engines once more on Windows and on macOS
-  (3.11). Called from `cibuildwheel-tests.yml`.
+  (3.11). Called from `tests-pure.yml`, the tests of the core: a pull request and a run by hand (not a push), with its own `paths`
+  (the core, the tests, the `test` group of `py_ballisticcalc.exts/pyproject.toml`).
 - `pypi-publish.yml` builds its wheels through `cibuildwheel-reusable.yml` too, without tests (`test_skip`: they run on the
   pull request), and builds the iOS device and simulator wheels.
 - The per-engine workflows `pytest-{,cythonized-}{euler,rk4,verlet,ck,dopri,tsitouras,scipy}-engine.yml` are removed;
   `pytest-reusable.yml`, `pytest-manual.yml` and `pytest-tiny-engine.yml` stay. The badges of the engines in the README
-  point to `cibuildwheel-tests.yml`, and there is a `Tests` badge in its header.
+  point to the workflow of their package (`tests-pure.yml` for `python+*` and `scipy+*`, `tests-exts.yml` for `cython+*`), and the
+  README has a `Tests` badge for each of the core, exts and ctypes.
 
 ### Removed
 - `Makefile`. Its targets are plain `uv sync` / `uv run` commands, now documented in `docs/contributing.md`; the
@@ -290,6 +347,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `examples/ukrop_338lm_300gr_smk_unit_parse.py` (`Unit.parse()` replaces the private `_parse_value` / `_parse_unit`) and
   `examples/zero_stress_tests.py` (keyword-only `Calculator`, `fire(..., raise_range_error=False)`, no `_engine_instance`; it takes
   the engine as an argument, so it also runs on `cython+*`) run again.
+- `cibuildwheel-reusable.yml` could not be started by hand: a number input of a `workflow_dispatch` arrives as a string and
+  `timeout-minutes` refused it (`Unexpected value '360'`); `fromJSON` makes it a number for a start by hand and for a call.
+- `cibuildwheel-reusable.yml` exported an empty `CIBW_SKIP` and `CIBW_TEST_SKIP` when the inputs were empty, which cibuildwheel takes for
+  a value that overrides the `skip` and `test-skip` of the package's `pyproject.toml`; they are not exported when empty. (An empty
+  `CIBW_BUILD` still means every CPython, which the jobs of `tests-exts.yml` rely on.)
 
 ## [3.1.1] - 2026-10-16
 

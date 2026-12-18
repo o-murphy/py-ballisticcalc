@@ -1,6 +1,6 @@
 """Dormand--Prince public API and adaptive-regression tests.
 
-Run explicitly with ``--engine=cython+dopri``.  Keeping these
+Run explicitly with ``--engine=cython+dopri`` or ``--engine=ctypes+dopri``.  Keeping these
 separate from Cash--Karp tests prevents controller-specific expectations from
 silently skipping the new engine.
 """
@@ -10,6 +10,7 @@ import pytest
 
 from py_ballisticcalc import Ammo, Atmo, DragModel, Shot, TableG7, TrajFlag, Weapon, Wind
 from py_ballisticcalc.unit import Angular, Distance, Velocity
+from tests.engine_kinds import is_native_family, native_namespace
 
 
 def _shot():
@@ -27,11 +28,9 @@ def _integrate(engine):
 class TestDormandPrince:
     @pytest.fixture(autouse=True)
     def _require_dopri(self, loaded_engine_instance):
-        if (loaded_engine_instance.__module__ != "py_ballisticcalc_exts.engines"
-                or loaded_engine_instance.__name__ != "CythonizedDormandPrinceIntegrationEngine"):
-            pytest.skip("DOPRI-specific test; run with --engine=cython+dopri")
-        import py_ballisticcalc_exts as exts
-        self.exts = exts
+        if not is_native_family(loaded_engine_instance, "DormandPrince"):
+            pytest.skip("DOPRI-specific test; run with --engine=cython+dopri or --engine=ctypes+dopri")
+        self.exts = native_namespace(loaded_engine_instance)
 
     def test_public_api_defaults_and_round_trip(self):
         engine = self.exts.CythonizedDormandPrinceIntegrationEngine({
