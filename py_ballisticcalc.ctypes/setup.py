@@ -16,6 +16,7 @@ Environment variables:
     PY_BALLISTICCALC_NATIVE_LIB_DIR  directory with a prebuilt bclibc_ffi library; the compile step is skipped
     CC, CXX, CFLAGS, CXXFLAGS, LDFLAGS  toolchain; CXX compiles and links the C++ sources
     PY_BALLISTICCALC_BUILD_JOBS  number of sources compiled at once (default: the number of CPUs; 1 compiles one by one)
+    DISABLE_SHARED_STRIP  1/true/yes/on: keep the symbol names in the library (no -Wl,-strip-all / -Wl,-x), for ASan and valgrind
 """
 
 import glob
@@ -108,6 +109,17 @@ def _has_static_libstdcxx(cxx: str) -> bool:
     return os.path.isabs(found) and os.path.exists(found)
 
 
+_ENV_VAR_IS_ON = {"1", "true", "yes", "on"}
+
+# the soname of the library on Linux: the ABI major of bclibc_ffi.h (ABI v3), as bclibc's own CMake build sets it
+SONAME = "libbclibc_ffi.so.3"
+
+
+def _strip_disabled() -> bool:
+    """DISABLE_SHARED_STRIP, as in the bclibc and Cython builds: keep the symbol names in the library."""
+    return os.environ.get("DISABLE_SHARED_STRIP", "0").lower() in _ENV_VAR_IS_ON
+
+
 def _build_jobs() -> int:
     """How many sources are compiled at once: PY_BALLISTICCALC_BUILD_JOBS, else the number of CPUs (the Cython build uses
     all of them too)."""
@@ -187,7 +199,9 @@ def _compile_and_link(out_dir: Path) -> Path:
                 "-O3", "-std=c++17", "-fno-exceptions", "-fno-rtti", "-stdlib=libc++", "-ffp-contract=off",
                 "-fPIC", "-ffunction-sections", "-fdata-sections",
             ]  # fmt: skip
-            link_args = ["-stdlib=libc++", "-Wl,-dead_strip", "-Wl,-x", "-install_name", f"@rpath/{lib_name}"]
+            link_args = ["-stdlib=libc++", "-install_name", f"@rpath/{lib_name}"]
+            if not _strip_disabled():
+                link_args += ["-Wl,-dead_strip", "-Wl,-x"]
         else:
             lib_name = "libbclibc_ffi.so"
             compile_args = [
@@ -196,7 +210,11 @@ def _compile_and_link(out_dir: Path) -> Path:
             ]  # fmt: skip
             # only the BCLIBCFFI_* symbols are exported; the C++ runtime goes into the library when the toolchain has it as
             # a static library (musl and glibc), so the wheel does not depend on the distribution's libstdc++
-            link_args = [f"-Wl,--version-script={version_script}", "-Wl,--gc-sections", "-Wl,-strip-all"]
+            # the library carries the soname of ABI v3 (libbclibc_ffi.so.3); the file itself is kept under the unversioned name
+            # the loader asks for (see _copy_library)
+            link_args = [f"-Wl,--version-script={version_script}", "-Wl,--gc-sections", f"-Wl,-soname,{SONAME}"]
+            if not _strip_disabled():
+                link_args.append("-Wl,-strip-all")
             if _has_static_libstdcxx(cxx):
                 link_args += ["-static-libstdc++", "-static-libgcc"]
 
