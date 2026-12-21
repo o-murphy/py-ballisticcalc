@@ -11,8 +11,8 @@ run-name: >-
 # py3-none wheel per platform, built by one interpreter; the PyPy entries build (and so test) it under PyPy, and GraalPy has
 # jobs of its own (see the matrix, .github/matrices.yml). It does not run, or wait for, the Cython jobs (tests-exts.yml).
 #
-# A pull request runs every platform. The QEMU ones (ppc64le, s390x, riscv64) take an hour or more each, nearly all of it the tests (84
-# sessions under emulation; the build is a few minutes), so for a pull request they build the wheel and run a smoke test only (one
+# A pull request runs every platform. The QEMU ones (ppc64le, s390x, riscv64) take an hour or more each, nearly all of it the tests (12
+# sessions under emulation: cp311, manylinux and musllinux, six engines; the build is a few minutes), so for a pull request they build the wheel and run a smoke test only (one
 # Python, two engines, the `smoke` of their entries in .github/matrices.yml). Their whole tests are run by hand (workflow_dispatch,
 # with `qemu` on) and by the schedule, every night on the default branch, which is skipped when nothing the workflow tests has changed
 # since the last successful night run (.github/scripts/changed_since_last_run.py). A push to a branch runs one Linux job. A run by

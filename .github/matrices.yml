@@ -108,13 +108,16 @@ ctypes:
     needs_qemu: false
     build: "cp3*, pp3*"
 
+  # The QEMU entries (the night run, a run by hand) build and test ONE Python per architecture, cp311, manylinux and musllinux, six
+  # engines each: one selector is 25-33 minutes under emulation, and `cp3*` (14 selectors) did not fit the 6 hours of the job.
+  # The wheel is py3-none, the same file for every Python; the other Pythons are tested on the native platforms.
   - name: Linux ppc64le (QEMU, glibc and musl)
     artifact_key: linux-ppc64le
     os: ubuntu-latest
     cibw_archs: "ppc64le"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: &qemu_smoke # what a pull request does with it (see `smoke` above): one Python, two engines (a fixed-step and an adaptive one)
       build: "cp311-*"
       test_command: "python cibw_run_engines.py ctypes+rk4 ctypes+dopri"
@@ -125,7 +128,7 @@ ctypes:
     cibw_archs: "s390x"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: *qemu_smoke
 
   - name: Linux riscv64 (QEMU, glibc and musl)
@@ -134,7 +137,7 @@ ctypes:
     cibw_archs: "riscv64"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: *qemu_smoke
 
   - name: Windows x64 / x86
