@@ -62,6 +62,15 @@ jobs:
         run: uv build py_ballisticcalc.exts --sdist --out-dir dist
         shell: bash
 
+      # The sdist stages the bclibc sources from the repository's submodule (checked out above), see py_ballisticcalc.ctypes/setup.py
+      - name: Build ctypes sdist
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
+          # see SETUPTOOLS_SCM_OVERRIDES comment in "Build pure python package" above
+          SETUPTOOLS_SCM_OVERRIDES: ${{ (github.event_name == 'push' || inputs.testpypi) && '{local_scheme = "no-local-version"}' || '' }}
+        run: uv build py_ballisticcalc.ctypes --sdist --out-dir dist
+        shell: bash
+
       - name: list ./dist
         run: ls ./dist
         shell: bash
@@ -73,9 +82,9 @@ jobs:
           path: ./dist
           retention-days: 14
 
-  # The matrix is in .github/matrices.yml (the list of platforms is long and some are in more than one workflow)
+  # The matrices are in .github/matrices.yml (the list of platforms is long and some are in more than one workflow)
   wheel_matrix:
-    name: Wheel matrix
+    name: Wheel matrix (exts)
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.read.outputs.matrix }}
@@ -87,6 +96,20 @@ jobs:
         uses: ./.github/actions/wheel-matrix
         with:
           matrix: exts-release
+
+  wheel_matrix_ctypes:
+    name: Wheel matrix (ctypes)
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.read.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - id: read
+        uses: ./.github/actions/wheel-matrix
+        with:
+          matrix: ctypes-release
 
   # One job per matrix entry: cibuildwheel-reusable.yml builds the exts wheels and uploads them as the artifact below. They
   # are not tested here (test_skip): the same wheels are built and tested on every pull request, by tests-exts.yml.
@@ -111,8 +134,36 @@ jobs:
       # PyPI and TestPyPI reject local version segments (+g<hash>); build-only runs keep it for traceability
       no_local_version: ${{ github.event_name == 'push' || inputs.testpypi }}
 
+  # The ctypes package (py_ballisticcalc.ctypes, the `ctypes` and `native` extras of the core are tied to its exact version): one
+  # py3-none wheel per platform, which PyPy and GraalPy install too. Built, not tested here: tests-ctypes.yml tests the same wheels
+  # on every pull request. The artifact names (dist-wheels-ctypes-<key>) cannot meet those of the exts wheels (dist-wheels-<key>):
+  # the keys of exts-release have no `ctypes-` in front, and no key of ctypes-release is `ctypes-...` itself.
+  build_ctypes:
+    name: Build ctypes wheels on ${{ matrix.os }} / ${{ matrix.name }}
+    needs: wheel_matrix_ctypes
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.wheel_matrix_ctypes.outputs.matrix) }}
+
+    uses: ./.github/workflows/cibuildwheel-reusable.yml
+    with:
+      project: py_ballisticcalc.ctypes
+      os: ${{ matrix.os }}
+      platform: ${{ matrix.cibw_platform }}
+      archs: ${{ matrix.cibw_archs }}
+      build: ${{ matrix.build || '' }}
+      qemu: ${{ matrix.needs_qemu }}
+      timeout_minutes: ${{ matrix.timeout_minutes || 360 }}
+      # built, not tested: the tests run on every pull request (tests-ctypes.yml), a release only builds
+      test_skip: "*"
+      artifact_name: dist-wheels-ctypes-${{ matrix.artifact_key }}
+      retention_days: 14
+      version: ${{ inputs.version }}
+      # PyPI and TestPyPI reject local version segments (+g<hash>); build-only runs keep it for traceability
+      no_local_version: ${{ github.event_name == 'push' || inputs.testpypi }}
+
   publish:
-    needs: [build-sdist, build]
+    needs: [build-sdist, build, build_ctypes]
     runs-on: ubuntu-latest
     # requires manual approval in repo Settings → Environments
     environment: ${{ github.event_name == 'push' && 'pypi' || inputs.testpypi && 'testpypi' || 'build' }}

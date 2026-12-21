@@ -3,8 +3,9 @@
 # entries are in .github/scripts/wheel_matrix.py) and gives it to `strategy.matrix`.
 #
 #   exts-tests    tests-exts.yml    the Cython wheels, built and tested (a pull request, a run by hand)
-#   ctypes        tests-ctypes.yml  the ctypes wheels, built and tested; the same list is the one of the release
+#   ctypes        tests-ctypes.yml  the ctypes wheels, built and tested
 #   exts-release  pypi-publish.yml  the Cython wheels of a release, built without tests
+#   ctypes-release pypi-publish.yml the ctypes wheels of a release, built without tests: one py3-none wheel per platform
 #
 # An entry has `name` (the job's name), `artifact_key` (unique in its matrix: the artifact is named from it), `os` (the runner),
 # `cibw_platform`, `cibw_archs`, `needs_qemu` and, when it is not the default of the project, `build` (CIBW_BUILD), `test_skip`
@@ -107,13 +108,16 @@ ctypes:
     needs_qemu: false
     build: "cp3*, pp3*"
 
+  # The QEMU entries (the night run, a run by hand) build and test ONE Python per architecture, cp311, manylinux and musllinux, six
+  # engines each: one selector is 25-33 minutes under emulation, and `cp3*` (14 selectors) did not fit the 6 hours of the job.
+  # The wheel is py3-none, the same file for every Python; the other Pythons are tested on the native platforms.
   - name: Linux ppc64le (QEMU, glibc and musl)
     artifact_key: linux-ppc64le
     os: ubuntu-latest
     cibw_archs: "ppc64le"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: &qemu_smoke # what a pull request does with it (see `smoke` above): one Python, two engines (a fixed-step and an adaptive one)
       build: "cp311-*"
       test_command: "python cibw_run_engines.py ctypes+rk4 ctypes+dopri"
@@ -124,7 +128,7 @@ ctypes:
     cibw_archs: "s390x"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: *qemu_smoke
 
   - name: Linux riscv64 (QEMU, glibc and musl)
@@ -133,7 +137,7 @@ ctypes:
     cibw_archs: "riscv64"
     cibw_platform: linux
     needs_qemu: true
-    build: "cp3*"
+    build: "cp311-*"
     smoke: *qemu_smoke
 
   - name: Windows x64 / x86
@@ -291,6 +295,99 @@ exts-release:
     cibw_archs: "arm64_v8a,x86_64"
     cibw_platform: android
     needs_qemu: false
+
+  - name: Pyodide WebAssembly
+    artifact_key: pyodide-wasm32
+    os: ubuntu-latest
+    cibw_archs: "wasm32"
+    cibw_platform: pyodide
+    needs_qemu: false
+
+# The ctypes wheel is py3-none-<platform> (setup.py), the same file whichever interpreter builds it, and PyPy and GraalPy install
+# it as it is. So a release builds it once per platform, with CPython, and has no PyPy and no GraalPy jobs (they would only make
+# the same file again, and tests-ctypes.yml has them for the tests). The QEMU platforms are here: the reason the package exists.
+# `build` is explicit (the reusable workflow does not read the `build` of the pyproject.toml), one CPython per platform; Pyodide
+# has no `build`: its wheel is tagged with the Pyodide ABI, so every Pyodide build of the pyproject.toml gives a wheel of its own.
+ctypes-release:
+  - name: Linux x64 / x86 (glibc, musl)
+    artifact_key: linux-x64-x86
+    os: ubuntu-latest
+    cibw_archs: "x86_64,i686"
+    cibw_platform: linux
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: Linux ARM64 / ARMv7 (glibc, musl)
+    artifact_key: linux-arm64-armv7
+    os: ubuntu-24.04-arm
+    cibw_archs: "aarch64,armv7l"
+    cibw_platform: linux
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: Linux ppc64le (QEMU, glibc and musl)
+    artifact_key: linux-ppc64le
+    os: ubuntu-latest
+    cibw_archs: "ppc64le"
+    cibw_platform: linux
+    needs_qemu: true
+    build: "cp311-*"
+
+  - name: Linux s390x (QEMU, glibc and musl)
+    artifact_key: linux-s390x
+    os: ubuntu-latest
+    cibw_archs: "s390x"
+    cibw_platform: linux
+    needs_qemu: true
+    build: "cp311-*"
+
+  - name: Linux riscv64 (QEMU, glibc and musl)
+    artifact_key: linux-riscv64
+    os: ubuntu-latest
+    cibw_archs: "riscv64"
+    cibw_platform: linux
+    needs_qemu: true
+    build: "cp311-*"
+
+  - name: Windows x64 / x86
+    artifact_key: windows-x64-x86
+    os: windows-latest
+    cibw_archs: "x86,AMD64"
+    cibw_platform: windows
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: Windows ARM64
+    artifact_key: windows-arm64
+    os: windows-11-arm
+    cibw_archs: "ARM64"
+    cibw_platform: windows
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: macOS Apple Silicon
+    artifact_key: macos-arm64
+    os: macos-26
+    cibw_archs: "arm64,universal2"
+    cibw_platform: macos
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: macOS Intel
+    artifact_key: macos-x86_64
+    os: macos-26-intel
+    cibw_archs: "x86_64"
+    cibw_platform: macos
+    needs_qemu: false
+    build: "cp311-*"
+
+  - name: Android ARM64 / x64
+    artifact_key: android
+    os: ubuntu-latest
+    cibw_archs: "arm64_v8a,x86_64"
+    cibw_platform: android
+    needs_qemu: false
+    build: "cp313-android_*"
 
   - name: Pyodide WebAssembly
     artifact_key: pyodide-wasm32
