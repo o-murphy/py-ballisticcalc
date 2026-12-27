@@ -112,6 +112,11 @@ def run_engine(engine: str, tests: Path, parallel: bool) -> int:
     # coverage). CIBW_RUN_SLOW=1 puts them back.
     marker = "not stress" if os.environ.get("CIBW_RUN_SLOW") == "1" else "not stress and not slow"
     own = [str(PACKAGE_TESTS)] if PACKAGE_TESTS.is_dir() else []
+    # test_convergence.py reads the bclibc submodule's tests/convergence/convergence.json, which a wheel test environment does not
+    # have (the tests are staged away from the repository; with CI set the missing fixture is a failure, as on macOS and
+    # Windows; in a Linux container CI is not passed in and it was skipped silently). It runs where the repository checkout is:
+    # coverage.yml (tests + py_ballisticcalc.ctypes/tests) and pytest-reusable.yml (py_ballisticcalc.exts/tests).
+    own += [f"--ignore={PACKAGE_TESTS / 'test_convergence.py'}"] if own else []
     # --durations names the slowest tests in the log, so a test that gets slow shows up
     args = [str(tests), *own, "-q", "-p", "no:cacheprovider", "-m", marker, "--durations=15", f"--engine={engine}"]
     if parallel:
