@@ -117,8 +117,11 @@ class TestComputer:
                                winds=[Wind(Velocity.MPS(4), Angular.OClock(9), until_distance=Distance.Yard(550)),
                                       Wind(Velocity.MPS(4), Angular.OClock(3))])
         t_multi_more = self.calc.fire(shot_multi_more, trajectory_range=self.range, trajectory_step=self.step)
-        # Winds are the same to 500 yards:
-        assert pytest.approx(t_multi.samples[5].windage.raw_value) == t_right.samples[5].windage.raw_value
+        # Winds are the same to 500 yards.  Not bit-for-bit for the adaptive engines: the wind change at 550 yd shortens the
+        # step that reaches it, so the 500 yd row is interpolated on a different step grid than in the single-wind shot.
+        # That is the integrator's accuracy (~1e-5 relative at default tolerances; here 1.4e-6 for Cash-Karp), not a
+        # physics error.  The fixed-step engines and Dormand-Prince / Tsitouras match exactly.
+        assert pytest.approx(t_multi.samples[5].windage.raw_value, rel=1e-5) == t_right.samples[5].windage.raw_value
         assert t_multi.samples[7].windage.raw_value > t_right.samples[7].windage.raw_value
         assert t_multi_more.samples[9].windage.raw_value > t_multi.samples[9].windage.raw_value
 
