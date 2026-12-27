@@ -17,7 +17,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import re
 from collections.abc import Callable
 from pathlib import Path
 from typing import NamedTuple
@@ -265,6 +264,9 @@ def check_case(engine, doc: dict, case: dict, shots: dict) -> list:
 # soon as the core agrees with the spec it fails ("XPASS(strict)") so that the entry is removed. Nothing is hidden by a
 # looser tolerance: the numbers of the fixture and its tolerances are the same for every wrapper. To see them as plain
 # failures, empty FINDINGS.
+#
+# Against bclibc ab68dd7 the one open finding is ``adaptive-stop-overshoot`` (a core defect of the adaptive engines, in
+# bclibc, not in this wrapper); the row density_ratio altitude, rkck wind-segment and rkck time-row findings were fixed there.
 
 
 class Finding(NamedTuple):
@@ -274,19 +276,7 @@ class Finding(NamedTuple):
     covers: Callable[[str, dict], bool]  # this mismatch path of the case belongs to the finding
 
 
-def _has_row_data(case: dict) -> bool:
-    return any(k in case["expected"] for k in ("rows", "row", "raw"))
-
-
 FINDINGS = [
-    Finding(
-        "density-ratio-row-altitude",
-        "TrajectoryData.density_ratio of a row is evaluated by bclibc at the launch-relative height "
-        "(traj_data.cpp: update_density_factor_and_mach_for_altitude(range_vector.y)) instead of alt0 + y as the "
-        "Python spec does (ShotProps.get_density_and_mach_for_altitude); wrong for every shot whose altitude is not 0",
-        lambda c: SHOTS[c["shot"]]["atmo"]["altitude_m"] != 0 and _has_row_data(c),
-        lambda path, c: path.endswith(".density_ratio"),
-    ),
     Finding(
         "adaptive-stop-overshoot",
         "a flight that ends on cMinimumAltitude or cMinimumVelocity is carried by the adaptive engines to the end of "
@@ -298,20 +288,6 @@ FINDINGS = [
             and c["tolerance"] == "adaptive"
         ),
         lambda path, c: path.startswith(".rows"),
-    ),
-    Finding(
-        "rkck-wind-segments",
-        "Cash-Karp (rkck) carries the wrong crosswind across the wind segment boundaries of multi_wind (windage 1.5 ft "
-        "against -0.04 ft at 900 m); dopri and tsitouras agree with the spec within a few mm",
-        lambda c: c["method"] == "rkck" and c["shot"] == "multi_wind" and _has_row_data(c),
-        lambda path, c: bool(re.search(r"windage(_angle)?$|\.raw\.(position|velocity)\[2\]$", path)),
-    ),
-    Finding(
-        "rkck-time-rows-past-range",
-        "Cash-Karp emits a time row after the range limit (a row at 741 ft for a 656 ft limit): its last step overshoots "
-        "the limit and the time rows of that step are not cut at it",
-        lambda c: c["method"] == "rkck" and c["shot"] == "pistol_subsonic" and c["id"].endswith("integrate:time_rows"),
-        lambda path, c: path == ".rows (length)",
     ),
 ]
 
