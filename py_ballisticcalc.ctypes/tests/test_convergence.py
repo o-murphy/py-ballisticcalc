@@ -265,7 +265,7 @@ def check_case(engine, doc: dict, case: dict, shots: dict) -> list:
 # looser tolerance: the numbers of the fixture and its tolerances are the same for every wrapper. To see them as plain
 # failures, empty FINDINGS.
 #
-# Against bclibc 6d62dbd there is no open finding: the row density_ratio altitude, rkck wind-segment, rkck time-row and
+# Against bclibc 8b49e3f there is no open finding: the row density_ratio altitude, rkck wind-segment, rkck time-row and
 # adaptive-stop-overshoot findings were all fixed in bclibc, so FINDINGS is empty (the mechanism is kept for the next one).
 
 
