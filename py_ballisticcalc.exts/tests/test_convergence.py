@@ -276,8 +276,8 @@ def check_case(engine, doc: dict, case: dict, shots: dict) -> list:
 # looser tolerance: the numbers of the fixture and its tolerances are the same for every wrapper. To see them as plain
 # failures, empty FINDINGS.
 #
-# Against bclibc ab68dd7 the one open finding is ``adaptive-stop-overshoot`` (a core defect of the adaptive engines, in
-# bclibc, not in this wrapper); the row density_ratio altitude, rkck wind-segment and rkck time-row findings were fixed there.
+# Against bclibc 637e0f3 there is no open finding: the row density_ratio altitude, rkck wind-segment, rkck time-row and
+# adaptive-stop-overshoot findings were all fixed in bclibc, so FINDINGS is empty (the mechanism is kept for the next one).
 
 
 class Finding(NamedTuple):
@@ -287,20 +287,7 @@ class Finding(NamedTuple):
     covers: Callable[[str, dict], bool]  # this mismatch path of the case belongs to the finding
 
 
-FINDINGS = [
-    Finding(
-        "adaptive-stop-overshoot",
-        "a flight that ends on cMinimumAltitude or cMinimumVelocity is carried by the adaptive engines to the end of "
-        "the last accepted (large) step, where the spec stops within one small step of the limit: the last row is off "
-        "by up to ~10 % in a steep downhill shot, and tsitouras emits one more range row past the speed limit",
-        lambda c: (
-            c["op"] == "integrate"
-            and c["shot"] in ("steep_down_45", "min_velocity_stop")
-            and c["tolerance"] == "adaptive"
-        ),
-        lambda path, c: path.startswith(".rows"),
-    ),
-]
+FINDINGS: list[Finding] = []
 
 
 def split_mismatches(case: dict, bad: list) -> tuple[list, dict[str, list]]:
