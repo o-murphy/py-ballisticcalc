@@ -38,6 +38,7 @@ from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_TERM_MAXIMUM_DROP_REACHED,
     BCLIBCFFI_TERM_MINIMUM_ALTITUDE_REACHED,
     BCLIBCFFI_get_version,
+    BCLIBCFFI_get_layout,
     BCLIBCFFI_engine_create,
     BCLIBCFFI_engine_destroy,
     BCLIBCFFI_engine_set_method,
@@ -66,6 +67,7 @@ from py_ballisticcalc_exts.bind cimport (
     rad_from_c,
     _attribute_to_key,
     check_abi_version,
+    check_layout,
 )
 from py_ballisticcalc_exts.exceptions cimport raise_engine_error
 from py_ballisticcalc_exts.result cimport raise_std_error, error_message
@@ -82,6 +84,20 @@ __all__ = (
 )
 
 check_abi_version(BCLIBCFFI_get_version())
+check_layout(BCLIBCFFI_get_layout)  # once per module, at import: this module's copy of the core against its structs
+
+
+def _library_layout():
+    """The layout table (BCLIBCFFI_get_layout) of the copy of the core compiled into this module, as a list of ints."""
+    cdef int32_t count = BCLIBCFFI_get_layout(NULL, 0)
+    cdef int32_t *table = <int32_t *>malloc((<size_t>count + 1) * sizeof(int32_t))
+    if table == NULL:
+        raise MemoryError()
+    try:
+        BCLIBCFFI_get_layout(table, count)
+        return [table[i] for i in range(count)]
+    finally:
+        free(table)
 
 
 cdef double _ALLOWED_ZERO_ERROR_FEET = _PyBaseIntegrationEngine.ALLOWED_ZERO_ERROR_FEET

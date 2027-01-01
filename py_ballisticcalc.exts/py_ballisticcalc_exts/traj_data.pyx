@@ -18,12 +18,14 @@ exception.
 
 from cython cimport final
 from libc.stdint cimport int32_t, INT32_MAX
+from libc.stdlib cimport free, malloc
 from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_BaseTrajData,
     BCLIBCFFI_Error,
     BCLIBCFFI_TrajectoryData,
     BCLIBCFFI_ERR_DOMAIN,
     BCLIBCFFI_get_version,
+    BCLIBCFFI_get_layout,
     BCLIBCFFI_traj_seq_create,
     BCLIBCFFI_traj_seq_destroy,
     BCLIBCFFI_traj_seq_append,
@@ -34,13 +36,27 @@ from py_ballisticcalc_exts._bcffi cimport (
     BCLIBCFFI_traj_seq_interpolate_at,
     BCLIBCFFI_base_traj_interpolate,
 )
-from py_ballisticcalc_exts.bind cimport _attribute_to_key, vector_from_xyz, check_abi_version
+from py_ballisticcalc_exts.bind cimport _attribute_to_key, vector_from_xyz, check_abi_version, check_layout
 from py_ballisticcalc_exts.result cimport raise_std_error, error_message
 from py_ballisticcalc.trajectory_data import TrajectoryData, TrajFlag
 
 __all__ = ('CythonizedBaseTrajSeq', 'CythonizedBaseTrajData')
 
 check_abi_version(BCLIBCFFI_get_version())
+check_layout(BCLIBCFFI_get_layout)  # once per module, at import: this module's copy of the core against its structs
+
+
+def _library_layout():
+    """The layout table (BCLIBCFFI_get_layout) of the copy of the core compiled into this module, as a list of ints."""
+    cdef int32_t count = BCLIBCFFI_get_layout(NULL, 0)
+    cdef int32_t *table = <int32_t *>malloc((<size_t>count + 1) * sizeof(int32_t))
+    if table == NULL:
+        raise MemoryError()
+    try:
+        BCLIBCFFI_get_layout(table, count)
+        return [table[i] for i in range(count)]
+    finally:
+        free(table)
 
 
 cdef inline int32_t _index_to_c(long long idx):

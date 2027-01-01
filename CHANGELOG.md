@@ -42,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - API documentation of the ctypes engines: the six `Native*IntegrationEngine` classes and their public methods have docstrings and are in
   `docs/api/calculator/engines.md` (`py_ballisticcalc.ctypes` is in the `paths` of mkdocstrings in `mkdocs.yml`); `docs/install.md`
   and the engine pages describe the `ctypes` and `native` extras.
+- `py_ballisticcalc.exts`: the Cython modules check the layout of the bclibc C ABI at import, as the ctypes wrapper does. Each module that compiles the core in
+  (`base_engine`, `traj_data`) compares the first `BCLIBCFFI_LAYOUT_FIELD_COUNT` (97) values of its `BCLIBCFFI_get_layout` with
+  `sizeof` / `offsetof` of the ten structs it was compiled against (a table built in `bind.pyx` from the header itself, tied to the count by a
+  `static_assert`) and raises `ImportError` on any difference; a shorter table is an older library, values beyond the 97 are ignored. Once per module, a few microseconds.
 ### Changed
 - **The cythonized engines are a thin wrapper over the bclibc C ABI v3 (`py_ballisticcalc.exts`).** `CythonizedBaseIntegrationEngine`, the
   six engine classes and `CythonizedBaseTrajSeq` hold opaque `BCLIBCFFI_Engine *` / `BCLIBCFFI_TrajSeq *` handles and bind only the public
