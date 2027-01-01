@@ -173,6 +173,38 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  # The convergence of the Cython engines with the fixture of the bclibc submodule (py_ballisticcalc.exts/tests/test_convergence.py: the
+  # six methods, every operation, in one file; the `--engine` option does not select anything there, so one job covers them all, about
+  # 30 seconds; the ctypes job above repeats its copy of the file once per method, as it runs `py_ballisticcalc.ctypes/tests` whole).
+  # The wheel tests (cibw_run_engines.py) cannot run it: the wheel test environment has no repository, so no fixture. The exts are built
+  # from the submodule pin by `uv sync`, as for the `test` job; `CI` is set by Actions, so a missing fixture or extension is a failure,
+  # not a skip. `--import-mode=importlib`: the default one imports py_ballisticcalc.exts/__init__.py as the package of the tests, which
+  # fails (exts-asan.yml runs them the same way). No coverage: the extensions are not line-traced here (see `test`).
+  test-exts-convergence:
+    name: test-exts-convergence
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # required for setuptools-scm
+          submodules: recursive # the bclibc sources the extensions are built from, and the convergence fixture
+
+      - name: Install uv and set the python version
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: "3.11"
+          activate-environment: "true"
+          github-token: ${{ github.token }}
+
+      - name: Install the project and the exts package
+        run: uv sync --dev --extra exts
+        shell: bash
+
+      - name: Run the exts convergence test
+        run: uv run --no-sync pytest py_ballisticcalc.exts/tests/test_convergence.py --import-mode=importlib -p no:cacheprovider
+        shell: bash
+
   merge:
     needs: [test, test-ctypes]
     # !cancelled() alone would still run this even when `test` was skipped (dependabot actor), since a
