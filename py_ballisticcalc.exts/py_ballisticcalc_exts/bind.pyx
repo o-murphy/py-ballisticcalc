@@ -99,12 +99,13 @@ cdef int check_abi_version(const char *library_version) except -1:
     )
 
 
-# The layout rule of bclibc_ffi.h ("Versioning and growth", BCLIBCFFI_get_layout): the first BCLIBCFFI_LAYOUT_FIELD_COUNT
-# values the library lists equal sizeof/offsetof of the structs this extension was compiled against. The extension side of
-# the comparison is a C table built with sizeof() and offsetof() from the header itself (the same struct definitions the
-# `_bcffi.pxd` declarations name), in the order of the library's table; the ctypes wrapper derives the same numbers from its
-# ctypes structures. Cython has no offsetof of a member, hence the verbatim C++ block. The static_assert ties the length of
-# the table to BCLIBCFFI_LAYOUT_FIELD_COUNT: a header that grows the table does not build until the list is extended.
+# The layout rule of bclibc_ffi.h ("Versioning and growth", BCLIBCFFI_get_layout): the first
+# BCLIBCFFI_LAYOUT_FIELD_COUNT values the library lists equal sizeof/offsetof of the structs this extension was compiled
+# against. The extension side of the comparison is a C table built with sizeof() and offsetof() from the header itself
+# (the same struct definitions the `_bcffi.pxd` declarations name), in the order of the library's table; the ctypes
+# wrapper derives the same numbers from its ctypes structures. Cython has no offsetof of a member, hence the verbatim
+# C++ block. The static_assert ties the length of the table to BCLIBCFFI_LAYOUT_FIELD_COUNT: a header that grows the
+# table does not build until the list is extended.
 cdef extern from *:
     """
     #include <cstddef>
@@ -242,7 +243,8 @@ cdef int _check_layout_values(const int32_t *values, int32_t count) except -1:
     cdef int32_t index
     if count < expected:
         raise ImportError(
-            f"the bclibc_ffi library is older than this extension: its layout table has {count} values, {expected} expected"
+            "the bclibc_ffi library is older than this extension: "
+            f"its layout table has {count} values, {expected} expected"
         )
     for index in range(expected):
         if values[index] != ours[index].value:
@@ -258,9 +260,9 @@ cdef int _check_layout_values(const int32_t *values, int32_t count) except -1:
 
 cdef int check_layout(int32_t (*get_layout)(int32_t *, int32_t) noexcept nogil) except -1:
     """Raises ImportError unless the first BCLIBCFFI_LAYOUT_FIELD_COUNT values of the library's layout table equal
-    sizeof/offsetof of the structs of this extension. ``get_layout`` is BCLIBCFFI_get_layout of the module that calls this:
-    every module that compiles the core in has its own copy, and it is that copy which is checked. Values beyond the count
-    (structs a later minor version appends) are not compared. Runs once per module, at import."""
+    sizeof/offsetof of the structs of this extension. ``get_layout`` is BCLIBCFFI_get_layout of the module that calls
+    this: every module that compiles the core in has its own copy, and it is that copy which is checked. Values beyond
+    the count (structs a later minor version appends) are not compared. Runs once per module, at import."""
     cdef int32_t count = get_layout(NULL, 0)
     cdef int32_t *table
     cdef int result
