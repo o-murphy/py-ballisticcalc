@@ -14,3 +14,7 @@ cdef int32_t _attribute_to_key(str key_attribute) except -1
 
 # Compares the library version (BCLIBCFFI_get_version()) with the ABI version of the header this module was built with.
 cdef int check_abi_version(const char *library_version) except -1
+
+# Raises ImportError unless the layout table of the library (its BCLIBCFFI_get_layout, passed by the calling module: each module
+# that compiles the core in has its own copy) equals sizeof/offsetof of the structs of this extension.
+cdef int check_layout(int32_t (*get_layout)(int32_t *, int32_t) noexcept nogil) except -1

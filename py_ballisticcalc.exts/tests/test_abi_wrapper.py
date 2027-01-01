@@ -265,3 +265,56 @@ def test_nan_default_time_step_is_a_solver_error_as_before():
     eng.DEFAULT_TIME_STEP = float("nan")
     with pytest.raises(SolverRuntimeError, match="Non-finite integration state"):
         eng.integrate(_shot(), Distance.Yard(100), Distance.Yard(50))
+
+
+# ---- layout check of the library (BCLIBCFFI_get_layout against sizeof/offsetof of the compiled-in structs) ---------------
+
+from py_ballisticcalc_exts import base_engine as _base_engine_mod  # noqa: E402
+from py_ballisticcalc_exts import bind as _bind  # noqa: E402
+from py_ballisticcalc_exts import traj_data as _traj_data_mod  # noqa: E402
+
+_LAYOUT_MODULES = [_base_engine_mod, _traj_data_mod]  # each compiles its own copy of the core
+
+
+@pytest.mark.parametrize("module", _LAYOUT_MODULES, ids=lambda m: m.__name__.rsplit(".", 1)[-1])
+def test_layout_of_the_library_equals_the_compiled_in_structs(module):
+    library = module._library_layout()
+    expected = _bind._expected_layout()
+    assert len(library) >= 97
+    assert len(expected) == 97
+    assert library[:97] == expected  # every compared entry equal (sizeof and each member offset of the ten structs)
+
+
+def test_layout_check_accepts_the_real_table():
+    _bind._check_layout(_base_engine_mod._library_layout())
+
+
+def test_layout_value_beyond_the_expected_count_is_not_compared():
+    """A newer minor appends structs to the table: the wrapper ignores what it does not know."""
+    _bind._check_layout(_base_engine_mod._library_layout()[:97] + [1234, 5678])
+
+
+@pytest.mark.parametrize("index", [0, 1, 8, 9, 53, 96])  # first and last values, sizeof and offsets of different structs
+def test_layout_mismatch_in_any_of_the_97_values_raises(index):
+    table = _base_engine_mod._library_layout()
+    table[index] += 4
+    with pytest.raises(ImportError, match="layout"):
+        _bind._check_layout(table)
+
+
+def test_layout_mismatch_names_the_struct_and_the_member():
+    table = _base_engine_mod._library_layout()
+    table[9 + 1 + 14 + 1] += 8  # TrajectoryData: index 9 is its sizeof, 10.. its members; 25 = flag
+    with pytest.raises(ImportError, match=r"TrajectoryData differs .*offset of flag"):
+        _bind._check_layout(table)
+    table = _base_engine_mod._library_layout()
+    table[9] += 8
+    with pytest.raises(ImportError, match=r"TrajectoryData differs .*sizeof"):
+        _bind._check_layout(table)
+
+
+def test_layout_shorter_than_97_is_an_older_library():
+    with pytest.raises(ImportError, match="older"):
+        _bind._check_layout(_base_engine_mod._library_layout()[:96])
+    with pytest.raises(ImportError, match="older"):
+        _bind._check_layout([])
